@@ -43,17 +43,17 @@ export function HeaderBar({
       <div className="mx-auto flex max-w-[1920px] flex-wrap items-center justify-between gap-2.5 px-3 py-2 sm:px-5">
         {/* Brand Identity + Strict Paper Trading Badge */}
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center border border-[#d4a84f]/40 bg-[#0d1424]">
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-              <path d="M4 18L12 4L20 18H4Z" stroke="#d4a84f" strokeWidth="1.6" />
-              <path d="M8.5 14.5H15.5" stroke="#10b981" strokeWidth="1.6" />
-              <circle cx="12" cy="10.5" r="1.4" fill="#d4a84f" />
-            </svg>
+          <div className="h-9 w-9 shrink-0 overflow-hidden border border-[#d4a84f]/60 bg-[#0d1424]">
+            <img
+              src="/logo.jpg"
+              alt="RUSHI THE TRADER logo"
+              className="h-full w-full object-cover object-[50%_18%]"
+            />
           </div>
           <div>
             <div className="flex items-center gap-2">
-              <h1 className="whitespace-nowrap text-xs font-semibold tracking-wider text-slate-100 uppercase sm:text-sm">
-                AUREX Quant Terminal
+              <h1 className="whitespace-nowrap text-xs font-bold tracking-wider text-slate-100 uppercase sm:text-sm">
+                RUSHI THE TRADER
               </h1>
               <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap border border-[#d4a84f]/40 bg-[#d4a84f]/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-wider text-[#e9c273] uppercase">
                 <ShieldCheck className="h-3 w-3" />
@@ -61,7 +61,7 @@ export function HeaderBar({
               </span>
             </div>
             <p className="hidden text-[11px] text-slate-400 xl:block">
-              XAUUSD (Gold) &amp; BTCUSD (Bitcoin) Multi-Strategy Desk
+              XAUUSD (Gold) &amp; BTCUSD (Bitcoin) Institutional Desk
             </p>
           </div>
         </div>
