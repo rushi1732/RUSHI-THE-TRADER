@@ -121,7 +121,7 @@ export class TerminalOrchestrator {
 
   private runStartupBacktestsAndArm(fastMode = false): void {
     // Requirement #12: Run historical backtesting validation BEFORE enabling live paper signals
-    const limit = fastMode ? 220 : 450;
+    const limit = fastMode ? 160 : 450;
     for (const symbol of SUPPORTED_ASSETS) {
       const candles15m = this.marketData.getClosedCandles(symbol, '15m', limit);
       const report = runWalkForwardBacktest(symbol, '15m', candles15m, config.paperInitialBalanceUsd);
