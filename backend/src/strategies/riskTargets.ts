@@ -170,12 +170,15 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
   } else {
     const invDist = Math.abs(entry - structuralInvalidation);
     const neededPips = Math.ceil((invDist + slBuffer) / pipSize);
+    const minAtrPips = Math.ceil((atr * 0.35) / pipSize);
     if (neededPips > maxSlPips) {
       incompatibilityReason = `Structural invalidation (${structuralInvalidation}) needs ${neededPips}p > ${maxSlPips}p max SL cap; setup rejected`;
+    } else if (minAtrPips > maxSlPips) {
+      incompatibilityReason = `Minimum ATR stop (${minAtrPips}p) exceeds ${maxSlPips}p max SL cap; setup rejected`;
     } else if (invDist < 10 * pipSize) {
       incompatibilityReason = `Structural invalidation (${structuralInvalidation}) too tight (< 10 pips)`;
     } else {
-      slPips = Math.min(maxSlPips, Math.max(minSlPips, neededPips));
+      slPips = Math.min(maxSlPips, Math.max(minSlPips, minAtrPips, neededPips));
       const candidateSlDist = slPips * pipSize;
       const volatilityCompatible = candidateSlDist >= atr * 0.35 && candidateSlDist <= atr * 5.5;
       const frictionAcceptable = friction <= candidateSlDist * 0.25;

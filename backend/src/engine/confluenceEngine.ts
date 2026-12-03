@@ -93,11 +93,14 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     candidateDirection = 'BEARISH';
   }
 
-  // Pass explicit invalidation override when a confirmed sweep provides its exact wick level;
-  // otherwise let Strategy 6 evaluate aligned OB/FVG/OTE bounds, 5m LTF swings, and primary swings within <=150p max SL.
+  // Pass explicit sweep invalidation override ONLY for fresh sweeps (within the last 2 closed bars);
+  // older sweeps whose impulse moved away allow Strategy 6 to evaluate active 5m LTF & OB/FVG/OTE bounds <=150p.
+  const sweepAge =
+    typeof sweeps.metrics.sweepAgeBars === 'number' ? sweeps.metrics.sweepAgeBars : Infinity;
   const invHint =
     sweeps.direction === candidateDirection &&
     sweeps.confirmed &&
+    sweepAge <= 1 &&
     typeof sweeps.metrics.invalidationLevel === 'number'
       ? sweeps.metrics.invalidationLevel
       : null;

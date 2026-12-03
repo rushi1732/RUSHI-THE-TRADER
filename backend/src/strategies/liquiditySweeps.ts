@@ -169,6 +169,13 @@ export function analyzeLiquiditySweeps(candles: Candle[], timeframe: Timeframe):
 
   const scoreContribution = confirmed ? weight : direction !== 'NEUTRAL' ? Math.round(weight * 0.5) : 0;
 
+  const sweepAgeBars =
+    bullSweep && (!bearSweep || bullAge <= bearAge)
+      ? bullAge
+      : bearSweep
+        ? bearAge
+        : null;
+
   return {
     id: 'liquidity_sweeps',
     name: 'Liquidity Sweeps & Turtle Soup',
@@ -182,6 +189,7 @@ export function analyzeLiquiditySweeps(candles: Candle[], timeframe: Timeframe):
     metrics: {
       sweepType,
       invalidationLevel,
+      sweepAgeBars,
       eqhPools: eqhCount,
       eqlPools: eqlCount,
     },
