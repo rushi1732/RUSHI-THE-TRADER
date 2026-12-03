@@ -53,7 +53,15 @@ export async function fetchAnalysis(
   return res.json();
 }
 
-export async function setSignalTimeframe(symbol: AssetSymbol, timeframe: Timeframe): Promise<{ signal: ConfluenceSignal }> {
+export async function setSignalTimeframe(
+  symbol: AssetSymbol,
+  timeframe: Timeframe
+): Promise<{
+  signal: ConfluenceSignal;
+  activeTrade: PaperTrade | null;
+  tradeState: PaperTrade['state'] | 'WAITING' | 'ANALYZING' | 'ENTRY_PENDING';
+  analytics: PaperAnalytics;
+}> {
   const res = await fetch('/api/signal/timeframe', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },

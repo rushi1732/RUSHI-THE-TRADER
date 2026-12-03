@@ -300,11 +300,14 @@ export function App() {
       if (!prev) return prev;
       return {
         ...prev,
+        analytics: res.analytics,
         assets: {
           ...prev.assets,
           [selectedAsset]: {
             ...prev.assets[selectedAsset],
             signal: res.signal,
+            activeTrade: res.activeTrade,
+            tradeState: res.tradeState,
           },
         },
       };
@@ -439,6 +442,7 @@ export function App() {
           <div className="lg:col-span-4">
             <SignalPanel
               signal={activeSnap.signal}
+              activeTrade={activeSnap.activeTrade}
               pipSpec={activeSnap.providerStatus.pipSpec}
               riskProtection={state.analytics.riskProtection}
               onSelectEngineTimeframe={handleSetEngineTimeframe}

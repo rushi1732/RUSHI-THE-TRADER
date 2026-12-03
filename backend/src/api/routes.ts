@@ -83,7 +83,14 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
     }
     const tf = parseTimeframe(req.body?.timeframe, '15m');
     const signal = orchestrator.setEngineTimeframe(symbol, tf);
-    res.json({ symbol, timeframe: tf, signal });
+    res.json({
+      symbol,
+      timeframe: tf,
+      signal,
+      activeTrade: orchestrator.paperEngine.getActiveTrade(symbol),
+      tradeState: orchestrator.paperEngine.getTradeState(symbol),
+      analytics: orchestrator.paperEngine.computePaperAnalytics(),
+    });
   });
 
   router.get('/trades/history', (_req: Request, res: Response) => {
@@ -111,7 +118,7 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
   });
 
   router.post('/paper/reset', (_req: Request, res: Response) => {
-    orchestrator.paperEngine.resetAccount(config.paperInitialBalanceUsd);
+    orchestrator.resetPaperAccount(config.paperInitialBalanceUsd);
     res.json(orchestrator.getBootstrapState());
   });
 

@@ -5,6 +5,7 @@ import {
   LineStyle,
   createChart,
   createSeriesMarkers,
+  type AutoscaleInfo,
   type CandlestickData,
   type IChartApi,
   type IPriceLine,
@@ -13,7 +14,7 @@ import {
   type SeriesMarker,
   type Time,
 } from 'lightweight-charts';
-import { Maximize2 } from 'lucide-react';
+import { Lock, Maximize2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
   FIXED_TRADE_PIPS,
@@ -71,6 +72,8 @@ export function CandlestickChartPanel({
   const tradeLinesRef = useRef<IPriceLine[]>([]);
   const loadedTimeframeRef = useRef<Timeframe | null>(null);
   const lastSeriesTimeSecRef = useRef<number>(0);
+  const activeTradeRef = useRef<PaperTrade | null>(activeTrade);
+  activeTradeRef.current = activeTrade;
 
   const [candles, setCandles] = useState<Candle[]>([]);
   const [hoverOhlc, setHoverOhlc] = useState<Candle | null>(null);
@@ -105,6 +108,7 @@ export function CandlestickChartPanel({
         borderColor: '#1c283d',
         timeVisible: true,
         secondsVisible: false,
+        rightOffset: 8,
       },
       handleScroll: true,
       handleScale: true,
@@ -123,6 +127,20 @@ export function CandlestickChartPanel({
         type: 'price',
         precision: 2,
         minMove: 0.01,
+      },
+      autoscaleInfoProvider: (original: () => AutoscaleInfo | null) => {
+        const res = original();
+        const t = activeTradeRef.current;
+        if (!res || !res.priceRange || !t || t.symbol !== symbol) return res;
+        const levels = [t.stopLoss, t.entryPrice, t.tp1, t.tp2, t.tp3].filter(Number.isFinite);
+        if (levels.length === 0) return res;
+        return {
+          ...res,
+          priceRange: {
+            minValue: Math.min(res.priceRange.minValue, ...levels),
+            maxValue: Math.max(res.priceRange.maxValue, ...levels),
+          },
+        };
       },
     });
 
@@ -307,6 +325,7 @@ export function CandlestickChartPanel({
         tradeLinesRef.current.push(pl);
       }
       zonePrimitiveRef.current?.setTrade(activeTrade, timeframe);
+      chartRef.current?.priceScale('right').applyOptions({ autoScale: true });
     } else {
       zonePrimitiveRef.current?.setTrade(null, timeframe);
     }
@@ -424,8 +443,9 @@ export function CandlestickChartPanel({
       {/* Active Trade Levels Legend Strip */}
       {activeTrade && activeTrade.symbol === symbol && (
         <div className="font-mono-num flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-[#182336] bg-[#080d17] px-3 py-2 text-[11px]">
-          <span className="font-semibold text-[#e9c273]">
-            {activeTrade.side} · {activeTrade.state} · {remPct}% REM
+          <span className="inline-flex items-center gap-1 border border-[#d4a84f]/50 bg-[#d4a84f]/15 px-1.5 py-0.5 font-semibold text-[#f3d48c]">
+            <Lock className="h-3 w-3" />
+            LOCKED UNTIL SL OR TP3 · {activeTrade.side} ({activeTrade.state}) · {remPct}% REM
           </span>
           <span className="text-slate-300">
             ENTRY {formatPrice(activeTrade.entryPrice, symbol)}

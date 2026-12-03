@@ -37,7 +37,7 @@ class TradeZonesRenderer implements IPrimitivePaneRenderer {
       const startX =
         xStartRaw !== null
           ? Math.max(0, Math.min(xStartRaw, mediaSize.width - 48))
-          : mediaSize.width * 0.55;
+          : 0;
       const width = Math.max(40, mediaSize.width - startX);
 
       // 1. Risk Zone (Entry -> Stop Loss)

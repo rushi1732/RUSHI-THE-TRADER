@@ -2,6 +2,7 @@ import {
   FIXED_TRADE_PIPS,
   SUPPORTED_ASSETS,
   SUPPORTED_TIMEFRAMES,
+  TIMEFRAME_MS,
   type AssetSnapshot,
   type AssetSymbol,
   type BacktestReport,
@@ -44,6 +45,7 @@ export class TerminalOrchestrator {
   private sink: BroadcastSink = { broadcast: () => {} };
   private evalTimer: NodeJS.Timeout | null = null;
   private serverlessBootPromise: Promise<void> | null = null;
+  private manualResetFlag = false;
 
   constructor(public readonly db: TerminalDatabase) {
     this.notifications = new NotificationService(db);
@@ -74,8 +76,13 @@ export class TerminalOrchestrator {
       onCandleClosed: (symbol, closedCandles) => this.handleCandleClosed(symbol, closedCandles),
       onHealthChange: (symbol, status) => {
         this.sink.broadcast('provider:status', status);
-        // Re-evaluate signal immediately if feed drops or recovers so WAITING/DISCONNECTED updates fast
-        this.evaluateSymbol(symbol, false);
+        // When live feed restores/arms, reconstruct any active recent closed-candle trade if DB is empty & evaluate live entry
+        if (status.entryAllowed && this.backtestValidated[symbol]) {
+          this.replayRecentWindowIfEmpty(symbol, 16);
+          this.evaluateSymbol(symbol, true);
+        } else {
+          this.evaluateSymbol(symbol, false);
+        }
       },
     });
 
@@ -94,10 +101,10 @@ export class TerminalOrchestrator {
     await this.marketData.start();
     this.runStartupBacktestsAndArm();
 
-    // Periodic 15s safety re-evaluation in case bar close transitions occurred cleanly
+    // Periodic 15s safety evaluation (single active trade lock + bar dedup prevents duplicate entries)
     this.evalTimer = setInterval(() => {
       for (const sym of SUPPORTED_ASSETS) {
-        this.evaluateSymbol(sym, false);
+        this.evaluateSymbol(sym, true);
       }
     }, 15_000);
   }
@@ -142,8 +149,90 @@ export class TerminalOrchestrator {
         'Backtester',
         `Startup 150/300/450/600p validation backtest complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper engine armed`
       );
+      this.replayRecentWindowIfEmpty(symbol, fastMode ? 12 : 16);
       this.evaluateSymbol(symbol, true);
     }
+  }
+
+  private replayRecentWindowIfEmpty(symbol: AssetSymbol, lookbackBars: number): void {
+    if (this.manualResetFlag || !this.backtestValidated[symbol]) return;
+    if (this.paperEngine.getActiveTrade(symbol) !== null) return;
+    if (this.db.getTradeHistory(50).some((t) => t.symbol === symbol)) return;
+
+    const c15 = this.marketData.getClosedCandles(symbol, '15m', 350);
+    if (c15.length < 55) return;
+
+    const providerStatus = this.marketData.getProviderStatus(symbol);
+    if (!providerStatus.entryAllowed) return;
+
+    const closedAll: Record<Timeframe, Candle[]> = {
+      '1m': this.marketData.getClosedCandles(symbol, '1m', 350),
+      '5m': this.marketData.getClosedCandles(symbol, '5m', 350),
+      '15m': c15,
+      '30m': this.marketData.getClosedCandles(symbol, '30m', 350),
+      '1h': this.marketData.getClosedCandles(symbol, '1h', 350),
+      '4h': this.marketData.getClosedCandles(symbol, '4h', 350),
+      '1d': this.marketData.getClosedCandles(symbol, '1d', 350),
+    };
+
+    const quote = this.marketData.getLatestQuote(symbol);
+    const spread = quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0);
+    const startIdx = Math.max(45, c15.length - lookbackBars);
+
+    for (let i = startIdx; i < c15.length; i++) {
+      const barCloseTime = c15[i].time + TIMEFRAME_MS['15m'];
+      const active = this.paperEngine.getActiveTrade(symbol);
+
+      if (active) {
+        this.paperEngine.processMarketUpdate(symbol, {
+          open: c15[i].open,
+          high: c15[i].high,
+          low: c15[i].low,
+          close: c15[i].close,
+          timestamp: barCloseTime,
+        });
+        continue;
+      }
+
+      const causalByTf = {} as Record<Timeframe, Candle[]>;
+      for (const tf of SUPPORTED_TIMEFRAMES) {
+        const tfMs = TIMEFRAME_MS[tf];
+        causalByTf[tf] = closedAll[tf].filter((c) => c.time + tfMs <= barCloseTime);
+      }
+      if (causalByTf['15m'].length < 40) continue;
+
+      const sig = evaluateConfluence({
+        symbol,
+        closedCandlesByTf: causalByTf,
+        primaryTimeframe: '15m',
+        providerStatus,
+        accountBalanceUsd: this.db.getAccountState().balanceUsd,
+        spread,
+        riskProtection: this.paperEngine.getRiskProtectionState(barCloseTime),
+        lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
+      });
+
+      if (sig.action !== 'WAITING' && sig.entryPrice !== null) {
+        const nextOpen = i + 1 < c15.length ? c15[i + 1].open : quote?.mid ?? c15[i].close;
+        this.paperEngine.tryOpenTradeFromSignal(symbol, sig, nextOpen);
+      }
+    }
+
+    if (this.paperEngine.getActiveTrade(symbol) && quote) {
+      const execPrice = quote.mid;
+      this.paperEngine.processMarketUpdate(symbol, {
+        open: execPrice,
+        high: execPrice,
+        low: execPrice,
+        close: execPrice,
+        timestamp: quote.timestamp,
+      });
+    }
+  }
+
+  resetPaperAccount(initialBalanceUsd: number): void {
+    this.manualResetFlag = true;
+    this.paperEngine.resetAccount(initialBalanceUsd);
   }
 
   stop(): void {
@@ -158,7 +247,7 @@ export class TerminalOrchestrator {
   setEngineTimeframe(symbol: AssetSymbol, tf: Timeframe): ConfluenceSignal {
     this.engineTimeframe[symbol] = tf;
     this.db.insertLog('INFO', symbol, 'Orchestrator', `Signal execution timeframe set to ${tf}`);
-    return this.evaluateSymbol(symbol, false);
+    return this.evaluateSymbol(symbol, true);
   }
 
   private buildInitialWaitingSignal(symbol: AssetSymbol): ConfluenceSignal {
@@ -287,24 +376,50 @@ export class TerminalOrchestrator {
 
     // Gate: Backtest validated + Data LIVE + No active trade + Valid confirmed signal
     const active = this.paperEngine.getActiveTrade(symbol);
+    let chosenSignal = signal;
     if (!active) {
-      this.paperEngine.setAnalyzingState(
-        symbol,
-        signal.direction === 'NEUTRAL' ? 'WAITING' : 'ANALYZING'
-      );
-      if (
-        allowNewEntry &&
-        this.backtestValidated[symbol] &&
-        providerStatus.entryAllowed &&
-        signal.action !== 'WAITING' &&
-        quote
-      ) {
-        const execPrice = signal.action === 'BUY' ? quote.ask || quote.mid : quote.bid || quote.mid;
-        this.paperEngine.tryOpenTradeFromSignal(symbol, signal, execPrice);
+      if (allowNewEntry && this.backtestValidated[symbol] && providerStatus.entryAllowed && quote) {
+        if (chosenSignal.action === 'WAITING') {
+          for (const altTf of ['15m', '5m', '30m', '1h'] as const) {
+            if (altTf === primaryTf) continue;
+            const altSig = evaluateConfluence({
+              symbol,
+              closedCandlesByTf: closedByTf,
+              primaryTimeframe: altTf,
+              providerStatus,
+              accountBalanceUsd: account.balanceUsd,
+              spread: quote.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
+              riskProtection,
+              lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
+            });
+            if (altSig.action !== 'WAITING') {
+              this.engineTimeframe[symbol] = altTf;
+              chosenSignal = altSig;
+              this.latestSignals[symbol] = altSig;
+              this.sink.broadcast('signal:updated', {
+                symbol,
+                signal: altSig,
+                tradeState: this.paperEngine.getTradeState(symbol),
+              });
+              break;
+            }
+          }
+        }
+        if (chosenSignal.action !== 'WAITING') {
+          const execPrice =
+            chosenSignal.action === 'BUY' ? quote.ask || quote.mid : quote.bid || quote.mid;
+          this.paperEngine.tryOpenTradeFromSignal(symbol, chosenSignal, execPrice);
+        }
+      }
+      if (!this.paperEngine.getActiveTrade(symbol)) {
+        this.paperEngine.setAnalyzingState(
+          symbol,
+          chosenSignal.direction === 'NEUTRAL' ? 'WAITING' : 'ANALYZING'
+        );
       }
     }
 
-    return signal;
+    return chosenSignal;
   }
 
   analyzeForView(symbol: AssetSymbol, timeframe: Timeframe): ConfluenceSignal {
