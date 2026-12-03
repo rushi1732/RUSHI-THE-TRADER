@@ -16,6 +16,7 @@ import {
 import { Maximize2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import {
+  FIXED_TRADE_PIPS,
   SUPPORTED_TIMEFRAMES,
   TIMEFRAME_MS,
   type AssetSymbol,
@@ -248,39 +249,43 @@ export function CandlestickChartPanel({
     tradeLinesRef.current = [];
 
     if (activeTrade && activeTrade.symbol === symbol) {
+      const remPct =
+        activeTrade.positionUnits > 0
+          ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)
+          : 0;
       const lines: Array<{ price: number; color: string; title: string; style: LineStyle; width: 1 | 2 }> = [
         {
           price: activeTrade.entryPrice,
           color: '#d4a84f',
-          title: `ENTRY ${formatPrice(activeTrade.entryPrice, symbol)}`,
+          title: `ENTRY ${formatPrice(activeTrade.entryPrice, symbol)} (${remPct}% rem)`,
           style: LineStyle.Solid,
           width: 2,
         },
         {
           price: activeTrade.stopLoss,
           color: '#ef4444',
-          title: `SL ${formatPrice(activeTrade.stopLoss, symbol)}`,
+          title: `STOP LOSS - ${FIXED_TRADE_PIPS.SL} PIPS ${formatPrice(activeTrade.stopLoss, symbol)}`,
           style: LineStyle.Dashed,
           width: 2,
         },
         {
           price: activeTrade.tp1,
           color: activeTrade.tp1HitAt ? '#34d399' : '#10b981',
-          title: `TP1${activeTrade.tp1HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp1, symbol)}`,
+          title: `TP1 - ${FIXED_TRADE_PIPS.TP1} PIPS${activeTrade.tp1HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp1, symbol)}`,
           style: LineStyle.Dotted,
           width: 1,
         },
         {
           price: activeTrade.tp2,
           color: activeTrade.tp2HitAt ? '#34d399' : '#10b981',
-          title: `TP2${activeTrade.tp2HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp2, symbol)}`,
+          title: `TP2 - ${FIXED_TRADE_PIPS.TP2} PIPS${activeTrade.tp2HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp2, symbol)}`,
           style: LineStyle.Dotted,
           width: 1,
         },
         {
           price: activeTrade.tp3,
           color: '#10b981',
-          title: `TP3 ${formatPrice(activeTrade.tp3, symbol)}`,
+          title: `TP3 - ${FIXED_TRADE_PIPS.TP3} PIPS${activeTrade.tp3HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp3, symbol)}`,
           style: LineStyle.Dashed,
           width: 2,
         },
@@ -337,6 +342,24 @@ export function CandlestickChartPanel({
   }, [activeTrade, closedTrades, candles, symbol, timeframe]);
 
   const latestBar = hoverOhlc || candles[candles.length - 1] || null;
+  const markPrice = quote?.mid ?? latestBar?.close ?? activeTrade?.entryPrice ?? null;
+  const pipSize = providerStatus.pipSpec.pipSize || (symbol === 'XAUUSD' ? 0.1 : 1.0);
+  const remPct =
+    activeTrade && activeTrade.positionUnits > 0
+      ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)
+      : 0;
+  const livePipsFromEntry =
+    activeTrade && markPrice !== null
+      ? Math.round(
+          ((activeTrade.side === 'BUY' ? markPrice - activeTrade.entryPrice : activeTrade.entryPrice - markPrice) /
+            pipSize) *
+            10
+        ) / 10
+      : null;
+  const livePipsToLevel = (targetPrice: number): number | null => {
+    if (markPrice === null) return null;
+    return Math.round((Math.abs(targetPrice - markPrice) / pipSize) * 10) / 10;
+  };
 
   return (
     <section
@@ -392,13 +415,46 @@ export function CandlestickChartPanel({
 
       {/* Active Trade Levels Legend Strip */}
       {activeTrade && activeTrade.symbol === symbol && (
-        <div className="font-mono-num flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[#182336] bg-[#080d17] px-3 py-1.5 text-[11px]">
-          <span className="font-semibold text-[#e9c273]">ACTIVE {activeTrade.side} ({activeTrade.state})</span>
-          <span className="text-slate-300">ENTRY {formatPrice(activeTrade.entryPrice, symbol)}</span>
-          <span className="text-rose-400">SL {formatPrice(activeTrade.stopLoss, symbol)}</span>
-          <span className="text-emerald-400">TP1 {formatPrice(activeTrade.tp1, symbol)}</span>
-          <span className="text-emerald-400">TP2 {formatPrice(activeTrade.tp2, symbol)}</span>
-          <span className="text-emerald-300">TP3 {formatPrice(activeTrade.tp3, symbol)}</span>
+        <div className="font-mono-num flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-[#182336] bg-[#080d17] px-3 py-2 text-[11px]">
+          <span className="font-semibold text-[#e9c273]">
+            {activeTrade.side} · {activeTrade.state} · {remPct}% REM
+          </span>
+          <span className="text-slate-300">
+            ENTRY {formatPrice(activeTrade.entryPrice, symbol)}
+            {livePipsFromEntry !== null && (
+              <span className={livePipsFromEntry >= 0 ? ' text-emerald-400' : ' text-rose-400'}>
+                {' '}({livePipsFromEntry >= 0 ? '+' : ''}{livePipsFromEntry}p)
+              </span>
+            )}
+          </span>
+          <span className="text-rose-400">
+            STOP LOSS - {FIXED_TRADE_PIPS.SL} PIPS {formatPrice(activeTrade.stopLoss, symbol)}
+            {livePipsToLevel(activeTrade.stopLoss) !== null && ` (${livePipsToLevel(activeTrade.stopLoss)}p away)`}
+          </span>
+          <span className={activeTrade.tp1HitAt ? 'font-semibold text-emerald-300' : 'text-emerald-400'}>
+            TP1 - {FIXED_TRADE_PIPS.TP1} PIPS {formatPrice(activeTrade.tp1, symbol)}
+            {activeTrade.tp1HitAt
+              ? ' [HIT]'
+              : livePipsToLevel(activeTrade.tp1) !== null
+                ? ` (${livePipsToLevel(activeTrade.tp1)}p away)`
+                : ''}
+          </span>
+          <span className={activeTrade.tp2HitAt ? 'font-semibold text-emerald-300' : 'text-emerald-400'}>
+            TP2 - {FIXED_TRADE_PIPS.TP2} PIPS {formatPrice(activeTrade.tp2, symbol)}
+            {activeTrade.tp2HitAt
+              ? ' [HIT]'
+              : livePipsToLevel(activeTrade.tp2) !== null
+                ? ` (${livePipsToLevel(activeTrade.tp2)}p away)`
+                : ''}
+          </span>
+          <span className={activeTrade.tp3HitAt ? 'font-semibold text-emerald-300' : 'text-emerald-300'}>
+            TP3 - {FIXED_TRADE_PIPS.TP3} PIPS {formatPrice(activeTrade.tp3, symbol)}
+            {activeTrade.tp3HitAt
+              ? ' [HIT]'
+              : livePipsToLevel(activeTrade.tp3) !== null
+                ? ` (${livePipsToLevel(activeTrade.tp3)}p away)`
+                : ''}
+          </span>
         </div>
       )}
 

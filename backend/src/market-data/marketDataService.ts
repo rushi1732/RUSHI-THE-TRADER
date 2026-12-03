@@ -9,7 +9,7 @@ import {
   type ProviderStatus,
   type Timeframe,
 } from '../../../shared/types.js';
-import { config } from '../config/env.js';
+import { config, getInstrumentPipSpec } from '../config/env.js';
 import type { TerminalDatabase } from '../db/database.js';
 import type { NotificationService } from '../notifications/notificationService.js';
 import { CandleEngine } from './candleEngine.js';
@@ -44,6 +44,7 @@ export class MarketDataService {
   private watchdogTimer: NodeJS.Timeout | null = null;
   private backfillTimer: NodeJS.Timeout | null = null;
   private lastServerlessPollAt = 0;
+  private readonly customPipSizes: Partial<Record<AssetSymbol, number>> = {};
 
   constructor(
     private readonly db: TerminalDatabase,
@@ -187,6 +188,12 @@ export class MarketDataService {
     return this.runtimes[symbol].latestQuote;
   }
 
+  setCustomPipSize(symbol: AssetSymbol, pipSize: number): void {
+    if (Number.isFinite(pipSize) && pipSize > 0) {
+      this.customPipSizes[symbol] = pipSize;
+    }
+  }
+
   getProviderStatus(symbol: AssetSymbol): ProviderStatus {
     const rt = this.runtimes[symbol];
     const providerInfo =
@@ -220,6 +227,7 @@ export class MarketDataService {
       errorMessage: rt.errorMessage,
       entryAllowed,
       entryBlockedReason,
+      pipSpec: getInstrumentPipSpec(symbol, providerInfo.primarySource, this.customPipSizes[symbol]),
     };
   }
 

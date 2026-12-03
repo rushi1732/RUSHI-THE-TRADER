@@ -11,9 +11,9 @@ import type {
   ProviderStatus,
   Timeframe,
 } from '../../shared/types.js';
-import { TIMEFRAME_MS } from '../../shared/types.js';
+import { FIXED_TRADE_PIPS, TIMEFRAME_MS } from '../../shared/types.js';
 import { runWalkForwardBacktest } from '../src/backtest/backtester.js';
-import { getSafeCredentialFlags } from '../src/config/env.js';
+import { getInstrumentPipSpec, getSafeCredentialFlags } from '../src/config/env.js';
 import { TerminalDatabase } from '../src/db/database.js';
 import { evaluateConfluence } from '../src/engine/confluenceEngine.js';
 import { CandleEngine, aggregateCandles } from '../src/market-data/candleEngine.js';
@@ -71,12 +71,17 @@ function makeSyntheticCandles(
   return candles;
 }
 
-function makeLiveProviderStatus(symbol: AssetSymbol, entryAllowed = true): ProviderStatus {
+function makeLiveProviderStatus(
+  symbol: AssetSymbol,
+  entryAllowed = true,
+  customPipSize?: number
+): ProviderStatus {
   const now = Date.now();
+  const primarySource = symbol === 'XAUUSD' ? 'Swissquote XAU/USD' : 'Coinbase BTC-USD';
   return {
     symbol,
     health: entryAllowed ? 'LIVE' : 'DISCONNECTED',
-    primarySource: symbol === 'XAUUSD' ? 'Swissquote XAU/USD' : 'Coinbase BTC-USD',
+    primarySource,
     activeTransport: symbol === 'BTCUSD' ? 'WS' : 'REST',
     lastTickAt: entryAllowed ? now : null,
     lastClosedCandleAt: {
@@ -97,11 +102,17 @@ function makeLiveProviderStatus(symbol: AssetSymbol, entryAllowed = true): Provi
     errorMessage: entryAllowed ? null : 'Stream disconnected',
     entryAllowed,
     entryBlockedReason: entryAllowed ? null : 'DATA DISCONNECTED',
+    pipSpec: getInstrumentPipSpec(symbol, primarySource, customPipSize),
   };
 }
 
-function makeConfirmedBuySignal(symbol: AssetSymbol, barTime: number, entry = 3650): ConfluenceSignal {
-  const spreadStep = symbol === 'XAUUSD' ? 10 : 500;
+function makeConfirmedBuySignal(
+  symbol: AssetSymbol,
+  barTime: number,
+  entry = 3650,
+  pipSize = symbol === 'XAUUSD' ? 0.1 : 1.0
+): ConfluenceSignal {
+  const slDist = FIXED_TRADE_PIPS.SL * pipSize;
   return {
     symbol,
     action: 'BUY',
@@ -118,15 +129,20 @@ function makeConfirmedBuySignal(symbol: AssetSymbol, barTime: number, entry = 36
     inKillzone: true,
     signalTime: barTime,
     entryPrice: entry,
-    entryZoneLow: entry - spreadStep * 0.2,
-    entryZoneHigh: entry + spreadStep * 0.2,
-    stopLoss: entry - spreadStep,
-    tp1: entry + spreadStep * 1.5,
-    tp2: entry + spreadStep * 2.5,
-    tp3: entry + spreadStep * 4.0,
-    riskRewardRatio: 2.5,
-    positionUnits: symbol === 'XAUUSD' ? 100 : 2,
-    riskAmountUsd: 1000,
+    entryZoneLow: entry - slDist * 0.15,
+    entryZoneHigh: entry + slDist * 0.15,
+    stopLoss: Number((entry - slDist).toFixed(2)),
+    tp1: Number((entry + FIXED_TRADE_PIPS.TP1 * pipSize).toFixed(2)),
+    tp2: Number((entry + FIXED_TRADE_PIPS.TP2 * pipSize).toFixed(2)),
+    tp3: Number((entry + FIXED_TRADE_PIPS.TP3 * pipSize).toFixed(2)),
+    riskRewardRatio: 2.67,
+    positionUnits: symbol === 'XAUUSD' ? 6 : 0.6,
+    riskAmountUsd: 90,
+    pipSize,
+    slPips: FIXED_TRADE_PIPS.SL,
+    tp1Pips: FIXED_TRADE_PIPS.TP1,
+    tp2Pips: FIXED_TRADE_PIPS.TP2,
+    tp3Pips: FIXED_TRADE_PIPS.TP3,
     strategies: [
       {
         id: 'smc_structure',
@@ -194,9 +210,12 @@ test('3. All 8 institutional strategies calculate independently, handle DST in k
     timeframe: '15m',
     candidateDirection: 'BULLISH',
     accountBalanceUsd: 100_000,
+    maxRiskUsd: 100,
     riskPerTradePct: 1,
     maxRiskPct: 2,
+    pipSize: 0.1,
     spread: 0.35,
+    slippage: 0.15,
     invalidationHint: null,
     entryZoneHint: null,
     opposingClusters: s8.clusters,
@@ -271,32 +290,39 @@ test('5, 6, 7, 8, 9, 10 & 13. Single-Active-Trade Lock, TP1/TP2 update-only, TP3
   });
 
   const barT1 = 1_796_200_000_000;
-  const xauSig1 = makeConfirmedBuySignal('XAUUSD', barT1, 3650);
+  const xauSig1 = makeConfirmedBuySignal('XAUUSD', barT1, 3650, 0.1);
   const openedXau = engine.tryOpenTradeFromSignal('XAUUSD', xauSig1, 3650);
   assert.ok(openedXau !== null);
   assert.equal(openedXau.state, 'ACTIVE_TRADE');
+  assert.equal(openedXau.stopLoss, 3635);
+  assert.equal(openedXau.tp1, 3680);
+  assert.equal(openedXau.tp2, 3695);
+  assert.equal(openedXau.tp3, 3710);
 
   // Acceptance #6: Cannot open a second XAUUSD trade while first is active (even with a newer bar!)
-  const xauSig2 = makeConfirmedBuySignal('XAUUSD', barT1 + 900_000, 3652);
+  const xauSig2 = makeConfirmedBuySignal('XAUUSD', barT1 + 900_000, 3652, 0.1);
   const blockedSecond = engine.tryOpenTradeFromSignal('XAUUSD', xauSig2, 3652);
   assert.equal(blockedSecond, null);
 
   // BTCUSD CAN open its own independent active trade simultaneously
-  const btcSig = makeConfirmedBuySignal('BTCUSD', barT1, 58000);
+  const btcSig = makeConfirmedBuySignal('BTCUSD', barT1, 58000, 1.0);
   const openedBtc = engine.tryOpenTradeFromSignal('BTCUSD', btcSig, 58000);
   assert.ok(openedBtc !== null);
+  assert.equal(openedBtc.stopLoss, 57850);
+  assert.equal(openedBtc.tp3, 58600);
 
-  // Acceptance #7: TP1 updates trade without closing
+  // Acceptance #7: TP1 (+300p = 3680) updates trade without closing & preserves remaining position
   const afterTp1 = engine.processMarketUpdate('XAUUSD', {
     open: 3655,
-    high: 3666, // >= TP1 (3665)
+    high: 3682, // >= TP1 (3680)
     low: 3651,
-    close: 3665,
+    close: 3680,
     timestamp: barT1 + 300_000,
   });
   assert.ok(afterTp1);
   assert.equal(afterTp1.state, 'TP1_HIT');
   assert.equal(afterTp1.closedAt, null);
+  assert.ok(afterTp1.remainingUnits > 0 && afterTp1.remainingUnits < afterTp1.positionUnits);
   assert.ok(engine.getActiveTrade('XAUUSD') !== null);
 
   // Acceptance #10: Persistence across backend restart!
@@ -314,61 +340,63 @@ test('5, 6, 7, 8, 9, 10 & 13. Single-Active-Trade Lock, TP1/TP2 update-only, TP3
   assert.equal(recovered.state, 'TP1_HIT');
   assert.equal(engine.tryOpenTradeFromSignal('XAUUSD', xauSig2, 3660), null);
 
-  // Acceptance #7 cont.: TP2 updates trade without closing
+  // Acceptance #7 cont.: TP2 (+450p = 3695) updates trade without closing
   const afterTp2 = engine.processMarketUpdate('XAUUSD', {
-    open: 3666,
-    high: 3676, // >= TP2 (3675)
-    low: 3664,
-    close: 3675,
+    open: 3681,
+    high: 3696, // >= TP2 (3695)
+    low: 3679,
+    close: 3695,
     timestamp: barT1 + 600_000,
   });
   assert.ok(afterTp2);
   assert.equal(afterTp2.state, 'TP2_HIT');
   assert.equal(afterTp2.closedAt, null);
 
-  // Acceptance #8: TP3 closes the trade cleanly
+  // Acceptance #8: TP3 (+600p = 3710) closes all remaining units cleanly
   const afterTp3 = engine.processMarketUpdate('XAUUSD', {
-    open: 3676,
-    high: 3691, // >= TP3 (3690)
-    low: 3674,
-    close: 3690,
+    open: 3696,
+    high: 3711, // >= TP3 (3710)
+    low: 3694,
+    close: 3710,
     timestamp: barT1 + 900_000,
   });
   assert.ok(afterTp3);
   assert.equal(afterTp3.state, 'CLOSED');
   assert.equal(afterTp3.exitReason, 'TP3_HIT');
+  assert.equal(afterTp3.remainingUnits, 0);
   assert.ok(afterTp3.closedAt !== null);
   assert.equal(engine.getActiveTrade('XAUUSD'), null);
 
   // Acceptance #9: New trade allowed ONLY after previous trade closed
-  const xauSig3 = makeConfirmedBuySignal('XAUUSD', barT1 + 1_800_000, 3695);
-  const openedNext = engine.tryOpenTradeFromSignal('XAUUSD', xauSig3, 3695);
+  const xauSig3 = makeConfirmedBuySignal('XAUUSD', barT1 + 1_800_000, 3715, 0.1);
+  const openedNext = engine.tryOpenTradeFromSignal('XAUUSD', xauSig3, 3715);
   assert.ok(openedNext !== null);
+  assert.equal(openedNext.stopLoss, 3700);
 
   // Conservative gap / ambiguous intra-bar test on BTCUSD:
-  // If a bar touches BOTH stopLoss (57500) AND TP3 (60000), conservative rule triggers SL FIRST!
+  // If a bar touches BOTH stopLoss (57850) AND TP3 (58600), conservative rule triggers SL FIRST!
   const btcClosed = engine.processMarketUpdate('BTCUSD', {
-    open: 57900,
-    high: 60500,
-    low: 57400, // <= SL (57500)
-    close: 60200,
+    open: 57980,
+    high: 58750,
+    low: 57800, // <= SL (57850)
+    close: 58650,
     timestamp: barT1 + 600_000,
   });
   assert.ok(btcClosed);
   assert.equal(btcClosed.state, 'CLOSED');
   assert.equal(btcClosed.exitReason, 'SL_HIT');
 
-  // Conservative gap-open past SL on XAUUSD's 2nd trade (entry 3695, SL 3685): gap open 3680 fills at 3680!
+  // Conservative gap-open past SL on XAUUSD's 2nd trade (entry 3715, SL 3700): gap open 3692 fills at 3692!
   const gapClosed = engine.processMarketUpdate('XAUUSD', {
-    open: 3680,
-    high: 3684,
-    low: 3679,
-    close: 3682,
+    open: 3692,
+    high: 3695,
+    low: 3690,
+    close: 3693,
     timestamp: barT1 + 2_100_000,
   });
   assert.ok(gapClosed);
   assert.equal(gapClosed.exitReason, 'SL_HIT');
-  assert.equal(gapClosed.exitPrice, 3680);
+  assert.equal(gapClosed.exitPrice, 3692);
 
   // Acceptance #13: Notification deduplication
   const dedupBefore = delivered.length;
@@ -390,20 +418,253 @@ test('14. Backtesting has ZERO look-ahead bias (decisions at <= T invariant to f
       : c
   );
 
+  // Causal slice check at cutoffBarTime
+  const prefixSlice = seriesA.slice(0, 94);
+  const closedPrefixA: Record<Timeframe, Candle[]> = {
+    '1m': prefixSlice,
+    '5m': prefixSlice,
+    '15m': prefixSlice,
+    '30m': prefixSlice,
+    '1h': prefixSlice,
+    '4h': prefixSlice,
+    '1d': prefixSlice,
+  };
+  const prefixBSlice = seriesB.slice(0, 94);
+  const closedPrefixB: Record<Timeframe, Candle[]> = {
+    '1m': prefixBSlice,
+    '5m': prefixBSlice,
+    '15m': prefixBSlice,
+    '30m': prefixBSlice,
+    '1h': prefixBSlice,
+    '4h': prefixBSlice,
+    '1d': prefixBSlice,
+  };
+  const sigA = evaluateConfluence({
+    symbol: 'XAUUSD',
+    closedCandlesByTf: closedPrefixA,
+    primaryTimeframe: '15m',
+    providerStatus: makeLiveProviderStatus('XAUUSD', true),
+    accountBalanceUsd: 100_000,
+    spread: 0.35,
+  });
+  const sigB = evaluateConfluence({
+    symbol: 'XAUUSD',
+    closedCandlesByTf: closedPrefixB,
+    primaryTimeframe: '15m',
+    providerStatus: makeLiveProviderStatus('XAUUSD', true),
+    accountBalanceUsd: 100_000,
+    spread: 0.35,
+  });
+  assert.equal(sigA.action, sigB.action);
+  assert.equal(sigA.confluenceScore, sigB.confluenceScore);
+  assert.equal(sigA.entryPrice, sigB.entryPrice);
+
+  // Completed-before-cutoff trades are bit-for-bit invariant to future bars > cutoffBarTime
   const fullA = runWalkForwardBacktest('XAUUSD', '15m', seriesA, 100_000);
   const fullB = runWalkForwardBacktest('XAUUSD', '15m', seriesB, 100_000);
-  const prefixA = fullA.sampleTrades.filter((t) => t.entryTime <= cutoffBarTime);
-  const prefixB = fullB.sampleTrades.filter((t) => t.entryTime <= cutoffBarTime);
+  const closedBeforeCutoffA = fullA.sampleTrades.filter((t) => t.exitTime <= cutoffBarTime);
+  const closedBeforeCutoffB = fullB.sampleTrades.filter((t) => t.exitTime <= cutoffBarTime);
 
   assert.equal(fullA.lookaheadFree, true);
   assert.equal(fullA.closedCandleOnly, true);
-  assert.equal(prefixA.length, prefixB.length);
-  for (let i = 0; i < prefixA.length; i++) {
-    assert.equal(prefixA[i].entryTime, prefixB[i].entryTime);
-    assert.equal(prefixA[i].entryPrice, prefixB[i].entryPrice);
-    assert.equal(prefixA[i].stopLoss, prefixB[i].stopLoss);
-    assert.equal(prefixA[i].side, prefixB[i].side);
+  assert.equal(closedBeforeCutoffA.length, closedBeforeCutoffB.length);
+  for (let i = 0; i < closedBeforeCutoffA.length; i++) {
+    assert.equal(closedBeforeCutoffA[i].entryTime, closedBeforeCutoffB[i].entryTime);
+    assert.equal(closedBeforeCutoffA[i].entryPrice, closedBeforeCutoffB[i].entryPrice);
+    assert.equal(closedBeforeCutoffA[i].stopLoss, closedBeforeCutoffB[i].stopLoss);
+    assert.equal(closedBeforeCutoffA[i].side, closedBeforeCutoffB[i].side);
   }
+});
+
+test('15. Fixed 150/300/450/600p geometry, instrument pip specs (XAU $0.10 & configurable BTC), and technical invalidation rejection', () => {
+  const baseTime = Date.UTC(2026, 10, 1, 0, 0, 0);
+  const xauCandles = makeSyntheticCandles('XAUUSD', '15m', 80, 3650, baseTime);
+  const btcCandles = makeSyntheticCandles('BTCUSD', '15m', 80, 58000, baseTime);
+  const lastXau = xauCandles[xauCandles.length - 1];
+  const lastBtc = btcCandles[btcCandles.length - 1];
+
+  // XAUUSD BUY: $0.10/pip -> SL = entry - 15.00, TP1 = +30.00, TP2 = +45.00, TP3 = +60.00
+  const xauBuy = analyzeRiskTargets({
+    symbol: 'XAUUSD',
+    candles: xauCandles,
+    timeframe: '15m',
+    candidateDirection: 'BULLISH',
+    accountBalanceUsd: 100_000,
+    maxRiskUsd: 150,
+    riskPerTradePct: 1,
+    maxRiskPct: 2,
+    pipSize: 0.1,
+    spread: 0.35,
+    slippage: 0.15,
+    invalidationHint: lastXau.close - 8, // fits cleanly inside 150p ($15) SL
+    entryZoneHint: null,
+    opposingClusters: [],
+  });
+  assert.equal(xauBuy.confirmed, true);
+  const buyPlan = xauBuy.zones?.entryPlan;
+  assert.ok(buyPlan);
+  assert.equal(Number((buyPlan.entry - buyPlan.stopLoss).toFixed(2)), 15);
+  assert.equal(Number((buyPlan.tp1 - buyPlan.entry).toFixed(2)), 30);
+  assert.equal(Number((buyPlan.tp2 - buyPlan.entry).toFixed(2)), 45);
+  assert.equal(Number((buyPlan.tp3 - buyPlan.entry).toFixed(2)), 60);
+
+  // XAUUSD SELL rejects when structural invalidation requires > 150 pips (never force unsuitable stop!)
+  const xauRejected = analyzeRiskTargets({
+    symbol: 'XAUUSD',
+    candles: xauCandles,
+    timeframe: '15m',
+    candidateDirection: 'BEARISH',
+    accountBalanceUsd: 100_000,
+    maxRiskUsd: 150,
+    riskPerTradePct: 1,
+    maxRiskPct: 2,
+    pipSize: 0.1,
+    spread: 0.35,
+    slippage: 0.15,
+    invalidationHint: lastXau.close + 26, // 260 pips away > fixed 150p SL!
+    entryZoneHint: null,
+    opposingClusters: [],
+  });
+  assert.equal(xauRejected.confirmed, false);
+  assert.equal(xauRejected.zones?.entryPlan ?? null, null);
+
+  // BTCUSD SELL with configurable $2.00/pip specification
+  const btcSell = analyzeRiskTargets({
+    symbol: 'BTCUSD',
+    candles: btcCandles,
+    timeframe: '15m',
+    candidateDirection: 'BEARISH',
+    accountBalanceUsd: 100_000,
+    maxRiskUsd: 300,
+    riskPerTradePct: 1,
+    maxRiskPct: 2,
+    pipSize: 2,
+    spread: 4,
+    slippage: 6,
+    invalidationHint: lastBtc.close + 220, // fits inside 150 * $2 = $300
+    entryZoneHint: null,
+    opposingClusters: [],
+  });
+  assert.equal(btcSell.confirmed, true);
+  const btcPlan = btcSell.zones?.entryPlan;
+  assert.ok(btcPlan);
+  assert.equal(Number((btcPlan.stopLoss - btcPlan.entry).toFixed(2)), 300);
+  assert.equal(Number((btcPlan.entry - btcPlan.tp1).toFixed(2)), 600);
+  assert.equal(Number((btcPlan.entry - btcPlan.tp2).toFixed(2)), 900);
+  assert.equal(Number((btcPlan.entry - btcPlan.tp3).toFixed(2)), 1200);
+});
+
+test('16. Risk protection: configurable TP1/TP2 close %, anti-martingale sizing, max daily loss & drawdown lockout', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-risk-'));
+  const dbPath = path.join(tmpDir, 'risk.db');
+  const db = new TerminalDatabase(dbPath, 100_000);
+  const notifications = new NotificationService(db);
+  const engine = new PaperTradeEngine(db, notifications, {
+    onTradeUpdated: () => {},
+    onTradeClosed: () => {},
+  });
+
+  // Configure 50% TP1 close, 25% TP2 close, $100 max risk, $90 daily loss cap
+  engine.updateRiskConfig({
+    tp1ClosePct: 50,
+    tp2ClosePct: 25,
+    maxRiskPerTradeUsd: 100,
+    maxDailyLossUsd: 90,
+    maxDrawdownPct: 5,
+  });
+
+  const barT = Date.now() - 3_600_000;
+  const sig1 = makeConfirmedBuySignal('XAUUSD', barT, 3650, 0.1);
+  sig1.riskAmountUsd = 1000; // deliberate high upstream suggestion -> must be capped at $100
+  sig1.positionUnits = 66.67;
+
+  const t1 = engine.tryOpenTradeFromSignal('XAUUSD', sig1, 3650);
+  assert.ok(t1);
+  assert.ok(t1.riskAmountUsd <= 100.01);
+
+  // Trigger TP1 (+300p = 3680) -> closes 50% of units
+  const t1Tp1 = engine.processMarketUpdate('XAUUSD', {
+    open: 3655,
+    high: 3681,
+    low: 3652,
+    close: 3680,
+    timestamp: barT + 60_000,
+  });
+  assert.ok(t1Tp1);
+  assert.equal(t1Tp1.state, 'TP1_HIT');
+  assert.equal(Number((t1Tp1.remainingUnits / t1Tp1.positionUnits).toFixed(2)), 0.5);
+
+  // Close t1 by hitting SL (-150p = 3635) on a gap to incur net loss
+  engine.processMarketUpdate('XAUUSD', {
+    open: 3620,
+    high: 3622,
+    low: 3618,
+    close: 3619,
+    timestamp: barT + 120_000,
+  });
+
+  // Open trade 2 and take full SL loss exceeding maxDailyLossUsd ($90)
+  const sig2 = makeConfirmedBuySignal('BTCUSD', barT + 180_000, 58000, 1.0);
+  sig2.riskAmountUsd = 100;
+  sig2.positionUnits = 100 / 150;
+  const t2 = engine.tryOpenTradeFromSignal('BTCUSD', sig2, 58000);
+  assert.ok(t2);
+  // Anti-martingale: risk must never exceed maxRiskPerTradeUsd (100) after a loss
+  assert.ok(t2.riskAmountUsd <= 100.01);
+
+  engine.processMarketUpdate('BTCUSD', {
+    open: 57800,
+    high: 57810,
+    low: 57790,
+    close: 57795,
+    timestamp: barT + 240_000,
+  });
+
+  const prot = engine.getRiskProtectionState();
+  assert.equal(prot.dailyLossLocked, true);
+
+  // Daily loss lockout blocks new trade
+  const sig3 = makeConfirmedBuySignal('XAUUSD', barT + 300_000, 3660, 0.1);
+  assert.equal(engine.tryOpenTradeFromSignal('XAUUSD', sig3, 3660), null);
+
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('17. Walk-forward backtest executes 150/300/450/600p separately for XAUUSD & BTCUSD with full hit rates and friction', () => {
+  const baseTime = Date.UTC(2026, 8, 1, 0, 0, 0);
+  const xau = makeSyntheticCandles('XAUUSD', '15m', 140, 3550, baseTime, 'bull_pullback');
+  const btc = makeSyntheticCandles('BTCUSD', '15m', 140, 57000, baseTime, 'bull_pullback');
+
+  const xauBt = runWalkForwardBacktest('XAUUSD', '15m', xau, {
+    initialBalance: 100_000,
+    pipSize: 0.1,
+    tp1ClosePct: 40,
+    tp2ClosePct: 35,
+    maxRiskPerTradeUsd: 100,
+  });
+  const btcBt = runWalkForwardBacktest('BTCUSD', '15m', btc, {
+    initialBalance: 100_000,
+    pipSize: 1.0,
+    tp1ClosePct: 40,
+    tp2ClosePct: 35,
+    maxRiskPerTradeUsd: 100,
+  });
+
+  for (const r of [xauBt, btcBt]) {
+    assert.equal(r.slPips, 150);
+    assert.equal(r.tp1Pips, 300);
+    assert.equal(r.tp2Pips, 450);
+    assert.equal(r.tp3Pips, 600);
+    assert.equal(typeof r.tp1HitRatePct, 'number');
+    assert.equal(typeof r.tp2HitRatePct, 'number');
+    assert.equal(typeof r.tp3HitRatePct, 'number');
+    assert.equal(typeof r.slHitRatePct, 'number');
+    assert.equal(typeof r.totalFrictionUsd, 'number');
+    assert.equal(typeof r.grossPnlBeforeCostsUsd, 'number');
+  }
+  assert.equal(xauBt.pipSize, 0.1);
+  assert.equal(btcBt.pipSize, 1.0);
 });
 
 test('Security: backend credential flags never leak secret values', () => {

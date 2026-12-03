@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { AssetSymbol, InstrumentPipSpec } from '../../../shared/types.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const candidateRoots = [
@@ -24,6 +25,14 @@ export interface AppConfig {
   paperInitialBalanceUsd: number;
   paperRiskPerTradePct: number;
   paperMaxRiskPct: number;
+  paperMaxRiskUsd: number;
+  paperMaxDailyLossUsd: number;
+  paperMaxDrawdownPct: number;
+  paperTp1ClosePct: number;
+  paperTp2ClosePct: number;
+  xauPipSize: number;
+  btcPipSizeDefault: number;
+  btcProviderPipSizes: Record<string, number>;
   dataDelayedMs: number;
   dataDisconnectedMs: number;
   /** Backend-only API credentials — never serialize to clients */
@@ -41,6 +50,33 @@ function parsePositiveNumber(raw: string | undefined, fallback: number): number 
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function parseNonNegativePct(raw: string | undefined, fallback: number, max = 100): number {
+  if (!raw) return fallback;
+  const parsed = Number(raw);
+  return Number.isFinite(parsed) && parsed >= 0 && parsed <= max ? parsed : fallback;
+}
+
+function parseProviderPipMap(raw: string | undefined): Record<string, number> {
+  const defaults: Record<string, number> = {
+    coinbase: 1.0,
+    binance: 1.0,
+    kraken: 1.0,
+    bybit: 1.0,
+    twelvedata: 1.0,
+  };
+  if (!raw) return defaults;
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    for (const [k, v] of Object.entries(parsed)) {
+      const n = Number(v);
+      if (Number.isFinite(n) && n > 0) defaults[k.toLowerCase()] = n;
+    }
+  } catch {
+    // ignore malformed override JSON, retain defaults
+  }
+  return defaults;
+}
+
 export function loadConfig(): AppConfig {
   const isVercel = Boolean(process.env.VERCEL);
   const defaultDb = isVercel
@@ -53,16 +89,41 @@ export function loadConfig(): AppConfig {
       : path.resolve(projectRoot, 'backend', rawDb)
     : defaultDb;
 
+  const initialBalance = parsePositiveNumber(process.env.PAPER_INITIAL_BALANCE, 100_000);
   const riskPerTrade = Math.min(parsePositiveNumber(process.env.PAPER_RISK_PER_TRADE_PCT, 1.0), 2.0);
-  const maxRisk = Math.min(parsePositiveNumber(process.env.PAPER_MAX_RISK_PCT, 2.0), 5.0);
+  const maxRiskPct = Math.min(parsePositiveNumber(process.env.PAPER_MAX_RISK_PCT, 2.0), 5.0);
+  const maxRiskUsd = parsePositiveNumber(
+    process.env.PAPER_MAX_RISK_USD,
+    Math.round(initialBalance * (Math.min(riskPerTrade, maxRiskPct) / 100))
+  );
+  const maxDailyLossUsd = parsePositiveNumber(
+    process.env.PAPER_MAX_DAILY_LOSS_USD,
+    Math.round(initialBalance * 0.03)
+  );
+  const maxDrawdownPct = parsePositiveNumber(process.env.PAPER_MAX_DRAWDOWN_PCT, 10.0);
+
+  let tp1ClosePct = parseNonNegativePct(process.env.PAPER_TP1_CLOSE_PCT, 40, 80);
+  let tp2ClosePct = parseNonNegativePct(process.env.PAPER_TP2_CLOSE_PCT, 35, 80);
+  if (tp1ClosePct + tp2ClosePct >= 100) {
+    tp1ClosePct = 40;
+    tp2ClosePct = 35;
+  }
 
   return {
     port: Math.floor(parsePositiveNumber(process.env.PORT, 4000)),
     nodeEnv: process.env.NODE_ENV?.trim() || 'development',
     dbPath,
-    paperInitialBalanceUsd: parsePositiveNumber(process.env.PAPER_INITIAL_BALANCE, 100_000),
-    paperRiskPerTradePct: Math.min(riskPerTrade, maxRisk),
-    paperMaxRiskPct: maxRisk,
+    paperInitialBalanceUsd: initialBalance,
+    paperRiskPerTradePct: Math.min(riskPerTrade, maxRiskPct),
+    paperMaxRiskPct: maxRiskPct,
+    paperMaxRiskUsd: maxRiskUsd,
+    paperMaxDailyLossUsd: maxDailyLossUsd,
+    paperMaxDrawdownPct: maxDrawdownPct,
+    paperTp1ClosePct: tp1ClosePct,
+    paperTp2ClosePct: tp2ClosePct,
+    xauPipSize: parsePositiveNumber(process.env.XAUUSD_PIP_SIZE, 0.1),
+    btcPipSizeDefault: parsePositiveNumber(process.env.BTCUSD_PIP_SIZE, 1.0),
+    btcProviderPipSizes: parseProviderPipMap(process.env.BTCUSD_PROVIDER_PIP_MAP),
     dataDelayedMs: parsePositiveNumber(process.env.DATA_DELAYED_MS, 18_000),
     dataDisconnectedMs: parsePositiveNumber(process.env.DATA_DISCONNECTED_MS, 45_000),
     credentials: {
@@ -75,6 +136,43 @@ export function loadConfig(): AppConfig {
 }
 
 export const config: AppConfig = loadConfig();
+
+/**
+ * Resolves instrument-specific pip convention.
+ * - XAUUSD: configured $0.10 per pip with $0.01 price precision.
+ * - BTCUSD: configurable per active provider and instrument specification.
+ */
+export function getInstrumentPipSpec(
+  symbol: AssetSymbol,
+  providerName = '',
+  customPipOverride?: number
+): InstrumentPipSpec {
+  if (symbol === 'XAUUSD') {
+    const pipSize = customPipOverride && customPipOverride > 0 ? customPipOverride : config.xauPipSize;
+    return {
+      symbol: 'XAUUSD',
+      pipSize,
+      pricePrecision: 2,
+      providerRule: `$${pipSize.toFixed(2)}/pip ($0.01 precision)`,
+    };
+  }
+
+  const lower = providerName.toLowerCase();
+  const matchedKey = Object.keys(config.btcProviderPipSizes).find((k) => lower.includes(k));
+  const pipSize =
+    customPipOverride && customPipOverride > 0
+      ? customPipOverride
+      : matchedKey
+        ? config.btcProviderPipSizes[matchedKey]
+        : config.btcPipSizeDefault;
+
+  return {
+    symbol: 'BTCUSD',
+    pipSize,
+    pricePrecision: 2,
+    providerRule: `$${pipSize.toFixed(2)}/pip (${matchedKey ? `${matchedKey} spec` : 'configured spec'})`,
+  };
+}
 
 export function getSafeCredentialFlags(): {
   twelveDataConfigured: boolean;

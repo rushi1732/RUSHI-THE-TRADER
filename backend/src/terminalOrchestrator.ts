@@ -1,4 +1,5 @@
 import {
+  FIXED_TRADE_PIPS,
   SUPPORTED_ASSETS,
   SUPPORTED_TIMEFRAMES,
   type AssetSnapshot,
@@ -15,7 +16,7 @@ import {
   type Timeframe,
 } from '../../shared/types.js';
 import { runWalkForwardBacktest } from './backtest/backtester.js';
-import { config } from './config/env.js';
+import { config, getInstrumentPipSpec } from './config/env.js';
 import type { TerminalDatabase } from './db/database.js';
 import { evaluateConfluence } from './engine/confluenceEngine.js';
 import { MarketDataService, hasEnoughBarsForAnalysis } from './market-data/marketDataService.js';
@@ -122,16 +123,24 @@ export class TerminalOrchestrator {
   private runStartupBacktestsAndArm(fastMode = false): void {
     // Requirement #12: Run historical backtesting validation BEFORE enabling live paper signals
     const limit = fastMode ? 160 : 450;
+    const riskState = this.paperEngine.getRiskProtectionState();
     for (const symbol of SUPPORTED_ASSETS) {
       const candles15m = this.marketData.getClosedCandles(symbol, '15m', limit);
-      const report = runWalkForwardBacktest(symbol, '15m', candles15m, config.paperInitialBalanceUsd);
+      const pipSpec = this.marketData.getProviderStatus(symbol).pipSpec;
+      const report = runWalkForwardBacktest(symbol, '15m', candles15m, {
+        initialBalance: config.paperInitialBalanceUsd,
+        pipSize: pipSpec.pipSize,
+        tp1ClosePct: riskState.tp1ClosePct,
+        tp2ClosePct: riskState.tp2ClosePct,
+        maxRiskPerTradeUsd: riskState.maxRiskPerTradeUsd,
+      });
       this.db.saveBacktest(report);
       this.backtestValidated[symbol] = true;
       this.db.insertLog(
         'INFO',
         symbol,
         'Backtester',
-        `Startup validation backtest complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper signal engine armed`
+        `Startup 150/300/450/600p validation backtest complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper engine armed`
       );
       this.evaluateSymbol(symbol, true);
     }
@@ -153,6 +162,7 @@ export class TerminalOrchestrator {
   }
 
   private buildInitialWaitingSignal(symbol: AssetSymbol): ConfluenceSignal {
+    const pipSpec = getInstrumentPipSpec(symbol);
     return {
       symbol,
       action: 'WAITING',
@@ -176,6 +186,11 @@ export class TerminalOrchestrator {
       tp1: null,
       tp2: null,
       tp3: null,
+      pipSize: pipSpec.pipSize,
+      slPips: FIXED_TRADE_PIPS.SL,
+      tp1Pips: FIXED_TRADE_PIPS.TP1,
+      tp2Pips: FIXED_TRADE_PIPS.TP2,
+      tp3Pips: FIXED_TRADE_PIPS.TP3,
       riskRewardRatio: null,
       positionUnits: null,
       riskAmountUsd: null,
@@ -251,6 +266,7 @@ export class TerminalOrchestrator {
     }
 
     const account = this.db.getAccountState();
+    const riskProtection = this.paperEngine.getRiskProtectionState();
     const signal = evaluateConfluence({
       symbol,
       closedCandlesByTf: closedByTf,
@@ -258,6 +274,7 @@ export class TerminalOrchestrator {
       providerStatus,
       accountBalanceUsd: account.balanceUsd,
       spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
+      riskProtection,
       lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
     });
 
@@ -301,6 +318,7 @@ export class TerminalOrchestrator {
       return this.latestSignals[symbol];
     }
     const account = this.db.getAccountState();
+    const riskProtection = this.paperEngine.getRiskProtectionState();
     return evaluateConfluence({
       symbol,
       closedCandlesByTf: closedByTf,
@@ -308,19 +326,28 @@ export class TerminalOrchestrator {
       providerStatus,
       accountBalanceUsd: account.balanceUsd,
       spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
+      riskProtection,
       lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
     });
   }
 
   runManualBacktest(symbol: AssetSymbol, timeframe: Timeframe): BacktestReport {
     const candles = this.marketData.getClosedCandles(symbol, timeframe, 600);
-    const report = runWalkForwardBacktest(symbol, timeframe, candles, config.paperInitialBalanceUsd);
+    const riskState = this.paperEngine.getRiskProtectionState();
+    const pipSpec = this.marketData.getProviderStatus(symbol).pipSpec;
+    const report = runWalkForwardBacktest(symbol, timeframe, candles, {
+      initialBalance: config.paperInitialBalanceUsd,
+      pipSize: pipSpec.pipSize,
+      tp1ClosePct: riskState.tp1ClosePct,
+      tp2ClosePct: riskState.tp2ClosePct,
+      maxRiskPerTradeUsd: riskState.maxRiskPerTradeUsd,
+    });
     this.db.saveBacktest(report);
     this.db.insertLog(
       'INFO',
       symbol,
       'Backtester',
-      `Manual ${timeframe} backtest completed: ${report.totalTrades} trades, WR ${report.winRatePct}%, PF ${report.profitFactor}`
+      `Manual ${timeframe} 150/300/450/600p backtest completed: ${report.totalTrades} trades, WR ${report.winRatePct}%, TP1 ${report.tp1HitRatePct}%, SL ${report.slHitRatePct}%, PF ${report.profitFactor}`
     );
     this.sink.broadcast('backtest:completed', report);
     return report;

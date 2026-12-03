@@ -5,6 +5,13 @@ export type Timeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d';
 export const SUPPORTED_ASSETS: readonly AssetSymbol[] = ['XAUUSD', 'BTCUSD'] as const;
 export const SUPPORTED_TIMEFRAMES: readonly Timeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const;
 
+export const FIXED_TRADE_PIPS = {
+  SL: 150,
+  TP1: 300,
+  TP2: 450,
+  TP3: 600,
+} as const;
+
 export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '1m': 60_000,
   '5m': 300_000,
@@ -14,6 +21,26 @@ export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '4h': 14_400_000,
   '1d': 86_400_000,
 };
+
+export interface InstrumentPipSpec {
+  symbol: AssetSymbol;
+  pipSize: number;
+  pricePrecision: number;
+  providerRule: string;
+}
+
+export interface RiskProtectionState {
+  maxRiskPerTradeUsd: number;
+  maxDailyLossUsd: number;
+  dailyRealizedPnlUsd: number;
+  dailyLossRemainingUsd: number;
+  dailyLossLocked: boolean;
+  maxDrawdownPct: number;
+  currentDrawdownPct: number;
+  drawdownLocked: boolean;
+  tp1ClosePct: number;
+  tp2ClosePct: number;
+}
 
 export interface Candle {
   symbol: AssetSymbol;
@@ -59,6 +86,7 @@ export interface ProviderStatus {
   errorMessage: string | null;
   entryAllowed: boolean;
   entryBlockedReason: string | null;
+  pipSpec: InstrumentPipSpec;
 }
 
 export type Direction = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
@@ -130,6 +158,12 @@ export interface StrategyOutput {
       tp1: number;
       tp2: number;
       tp3: number;
+      pipSize: number;
+      slPips: number;
+      tp1Pips: number;
+      tp2Pips: number;
+      tp3Pips: number;
+      structuralInvalidation: number;
       riskRewardTp1: number;
       riskRewardTp2: number;
       riskRewardTp3: number;
@@ -167,7 +201,7 @@ export interface SignalGateCheck {
 export interface ConfluenceSignal {
   symbol: AssetSymbol;
   action: SignalAction;
-  statusLabel: string; // e.g. 'CONFIRMED BUY' | 'WAITING FOR CONFIRMATION' | 'WAITING FOR VALID ENTRY ZONE' | 'DATA DISCONNECTED'
+  statusLabel: string;
   confluenceScore: number; // 0-100, strictly NOT win probability
   scoreDisclaimer: string;
   direction: Direction;
@@ -186,6 +220,11 @@ export interface ConfluenceSignal {
   tp1: number | null;
   tp2: number | null;
   tp3: number | null;
+  pipSize: number;
+  slPips: number;
+  tp1Pips: number;
+  tp2Pips: number;
+  tp3Pips: number;
   riskRewardRatio: number | null;
   positionUnits: number | null;
   riskAmountUsd: number | null;
@@ -236,6 +275,14 @@ export interface PaperTrade {
   tp1: number;
   tp2: number;
   tp3: number;
+  pipSize: number;
+  slPips: number;
+  tp1Pips: number;
+  tp2Pips: number;
+  tp3Pips: number;
+  tp1ClosePct: number;
+  tp2ClosePct: number;
+  remainingPct: number;
   riskRewardPlanned: number;
   confluenceScore: number;
   marketStructure: MarketStructureRegime;
@@ -319,6 +366,7 @@ export interface PaperAnalytics {
   maxDrawdownPct: number;
   averageRiskReward: number;
   averageRMultiple: number;
+  riskProtection: RiskProtectionState;
   byStrategy: StrategyPerformanceRow[];
   bySession: SessionPerformanceRow[];
 }
@@ -344,8 +392,14 @@ export interface BacktestReport {
   timeframe: Timeframe;
   lookaheadFree: true;
   closedCandleOnly: true;
+  pipSize: number;
+  slPips: number;
+  tp1Pips: number;
+  tp2Pips: number;
+  tp3Pips: number;
   assumedSpread: number;
   assumedSlippage: number;
+  totalFrictionUsd: number;
   candlesTested: number;
   startTime: number;
   endTime: number;
@@ -353,12 +407,21 @@ export interface BacktestReport {
   wins: number;
   losses: number;
   winRatePct: number;
+  tp1HitCount: number;
+  tp2HitCount: number;
+  tp3HitCount: number;
+  slHitCount: number;
+  tp1HitRatePct: number;
+  tp2HitRatePct: number;
+  tp3HitRatePct: number;
+  slHitRatePct: number;
   profitFactor: number;
   maxDrawdownUsd: number;
   maxDrawdownPct: number;
   averageRMultiple: number;
   tradesPerDay: number;
   netPnlUsd: number;
+  grossPnlBeforeCostsUsd: number;
   strategyBreakdown: BacktestStrategyMetrics[];
   sampleTrades: Array<{
     side: 'BUY' | 'SELL';

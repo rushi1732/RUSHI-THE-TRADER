@@ -1,11 +1,13 @@
-import type {
-  AssetSymbol,
-  Candle,
-  Direction,
-  LiquidityCluster,
-  StrategyOutput,
-  Timeframe,
+import {
+  FIXED_TRADE_PIPS,
+  type AssetSymbol,
+  type Candle,
+  type Direction,
+  type LiquidityCluster,
+  type StrategyOutput,
+  type Timeframe,
 } from '../../../shared/types.js';
+import { getInstrumentPipSpec } from '../config/env.js';
 import { computeAtrSeries, detectConfirmedSwings, roundPrice } from './indicators.js';
 
 export interface RiskTargetInput {
@@ -14,27 +16,38 @@ export interface RiskTargetInput {
   timeframe: Timeframe;
   candidateDirection: Direction;
   accountBalanceUsd: number;
+  maxRiskUsd: number;
   riskPerTradePct: number;
   maxRiskPct: number;
   spread: number;
+  slippage?: number;
+  pipSize?: number;
   invalidationHint: number | null;
   entryZoneHint: { low: number; high: number } | null;
   opposingClusters: LiquidityCluster[];
 }
 
 /**
- * Strategy 6: Multi-Target Risk-to-Reward
- * - Automatic Entry calculation (valid zone + spread-aware price)
- * - Automatic structural Stop Loss (strict invalidation level)
- * - TP1, TP2, TP3 with minimum R:R gates
- * - Position sizing & max risk protection
- * NEVER generates targets without a valid entry and structural SL invalidation.
+ * Strategy 6: Fixed-Pip Multi-Target Risk-to-Reward Engine
+ * Mandatory Parameters:
+ * - Fixed Stop Loss: 150 pips (1R)
+ * - Fixed TP1: 300 pips (2R)
+ * - Fixed TP2: 450 pips (3R)
+ * - Fixed TP3: 600 pips (4R)
+ *
+ * Strict Structural Compatibility Gate:
+ * - Rejects the setup if the fixed 150-pip SL fails to cover technical invalidation
+ *   or is mismatched to current volatility / friction.
  */
 export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
-  const { candles, timeframe, candidateDirection, accountBalanceUsd } = input;
+  const { symbol, candles, timeframe, candidateDirection, accountBalanceUsd } = input;
   const lastCandle = candles[candles.length - 1];
   const nowTs = lastCandle ? lastCandle.time : Date.now();
   const weight = 10;
+  const pipSize =
+    input.pipSize && input.pipSize > 0 ? input.pipSize : getInstrumentPipSpec(symbol).pipSize;
+  const slippage =
+    input.slippage !== undefined ? input.slippage : symbol === 'XAUUSD' ? 0.15 : 4.0;
 
   if (candles.length < 20 || candidateDirection === 'NEUTRAL') {
     return {
@@ -44,10 +57,21 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
       confirmed: false,
       weight,
       scoreContribution: 0,
-      evidence: ['Awaiting clear directional setup before computing SL and TP1/TP2/TP3'],
+      evidence: ['Awaiting clear directional setup before computing fixed 150/300/450/600-pip levels'],
       timeframe,
       signalTimestamp: nowTs,
-      metrics: { rrTp1: null, rrTp2: null, rrTp3: null, riskPct: 0 },
+      metrics: {
+        pipSize,
+        slPips: FIXED_TRADE_PIPS.SL,
+        tp1Pips: FIXED_TRADE_PIPS.TP1,
+        tp2Pips: FIXED_TRADE_PIPS.TP2,
+        tp3Pips: FIXED_TRADE_PIPS.TP3,
+        rrTp1: null,
+        rrTp2: null,
+        rrTp3: null,
+        riskPct: 0,
+        fixedSlCompatible: false,
+      },
       zones: { entryPlan: null },
     };
   }
@@ -58,151 +82,156 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
   const close = lastCandle.close;
   const side: 'BUY' | 'SELL' = candidateDirection === 'BULLISH' ? 'BUY' : 'SELL';
   const entry = roundPrice(side === 'BUY' ? close + input.spread * 0.5 : close - input.spread * 0.5);
-  const slBuffer = atr * 0.35 + input.spread;
 
-  // Determine structural invalidation SL
-  let stopLoss: number | null = null;
+  // Fixed pip distances -> exact price levels
+  const slDist = FIXED_TRADE_PIPS.SL * pipSize;
+  const tp1Dist = FIXED_TRADE_PIPS.TP1 * pipSize;
+  const tp2Dist = FIXED_TRADE_PIPS.TP2 * pipSize;
+  const tp3Dist = FIXED_TRADE_PIPS.TP3 * pipSize;
+  const dirSign = side === 'BUY' ? 1 : -1;
+
+  const stopLoss = roundPrice(entry - dirSign * slDist);
+  const tp1 = roundPrice(entry + dirSign * tp1Dist);
+  const tp2 = roundPrice(entry + dirSign * tp2Dist);
+  const tp3 = roundPrice(entry + dirSign * tp3Dist);
+
+  // Determine structural technical invalidation level
+  let structuralInvalidation: number | null = null;
   if (side === 'BUY') {
     const candidates: number[] = [];
     if (input.invalidationHint !== null && input.invalidationHint < entry) {
-      candidates.push(input.invalidationHint - slBuffer * 0.5);
+      candidates.push(input.invalidationHint);
     }
     const recentLow = lows[lows.length - 1]?.price;
     if (recentLow !== undefined && recentLow < entry) {
-      candidates.push(recentLow - slBuffer);
+      candidates.push(recentLow);
     }
     const localMin = Math.min(...candles.slice(-8).map((c) => c.low));
     if (localMin < entry) {
-      candidates.push(localMin - slBuffer * 0.6);
+      candidates.push(localMin);
     }
-    // Choose nearest valid structural invalidation that provides meaningful breathing room (>= 0.6*ATR)
-    const valid = candidates.filter((c) => entry - c >= atr * 0.55 && entry - c <= atr * 4.5);
-    stopLoss = valid.length > 0 ? roundPrice(Math.max(...valid)) : null;
+    // Nearest coherent structural invalidation below entry
+    const meaningful = candidates.filter((c) => entry - c >= atr * 0.2);
+    structuralInvalidation =
+      meaningful.length > 0 ? roundPrice(Math.max(...meaningful)) : candidates[0] ?? null;
   } else {
     const candidates: number[] = [];
     if (input.invalidationHint !== null && input.invalidationHint > entry) {
-      candidates.push(input.invalidationHint + slBuffer * 0.5);
+      candidates.push(input.invalidationHint);
     }
     const recentHigh = highs[highs.length - 1]?.price;
     if (recentHigh !== undefined && recentHigh > entry) {
-      candidates.push(recentHigh + slBuffer);
+      candidates.push(recentHigh);
     }
     const localMax = Math.max(...candles.slice(-8).map((c) => c.high));
     if (localMax > entry) {
-      candidates.push(localMax + slBuffer * 0.6);
+      candidates.push(localMax);
     }
-    const valid = candidates.filter((c) => c - entry >= atr * 0.55 && c - entry <= atr * 4.5);
-    stopLoss = valid.length > 0 ? roundPrice(Math.min(...valid)) : null;
+    const meaningful = candidates.filter((c) => c - entry >= atr * 0.2);
+    structuralInvalidation =
+      meaningful.length > 0 ? roundPrice(Math.min(...meaningful)) : candidates[0] ?? null;
   }
 
-  if (stopLoss === null) {
-    return {
-      id: 'risk_targets',
-      name: 'Multi-Target Risk-to-Reward',
-      direction: candidateDirection,
-      confirmed: false,
-      weight,
-      scoreContribution: 0,
-      evidence: ['No valid structural invalidation Stop Loss within safe ATR envelope (0.55x–4.5x ATR)'],
-      timeframe,
-      signalTimestamp: nowTs,
-      metrics: { rrTp1: null, rrTp2: null, rrTp3: null, riskPct: 0 },
-      zones: { entryPlan: null },
-    };
+  // Compatibility checks for fixed 150-pip SL against structural invalidation, ATR volatility, and friction
+  const friction = input.spread + slippage;
+  const frictionAcceptable = friction <= slDist * 0.25;
+  const volatilityCompatible = slDist >= atr * 0.35 && slDist <= atr * 5.5;
+
+  let slCoversInvalidation = false;
+  let incompatibilityReason = '';
+
+  if (structuralInvalidation === null) {
+    incompatibilityReason = 'No valid structural invalidation level found on opposing side of entry';
+  } else if (side === 'BUY') {
+    const invDist = entry - structuralInvalidation;
+    if (stopLoss > structuralInvalidation + input.spread * 0.5) {
+      incompatibilityReason = `Fixed 150-pip SL (${stopLoss}) sits inside structural invalidation (${structuralInvalidation}); setup rejected`;
+    } else if (invDist < slDist * 0.15) {
+      incompatibilityReason = `Structural invalidation (${structuralInvalidation}) too tight relative to fixed 150-pip SL`;
+    } else if (!volatilityCompatible) {
+      incompatibilityReason = `Fixed 150-pip SL (${roundPrice(slDist)}) incompatible with current ATR (${roundPrice(atr)})`;
+    } else if (!frictionAcceptable) {
+      incompatibilityReason = `Spread + slippage (${roundPrice(friction)}) exceeds 25% of fixed 150-pip SL`;
+    } else {
+      slCoversInvalidation = true;
+    }
+  } else {
+    const invDist = structuralInvalidation - entry;
+    if (stopLoss < structuralInvalidation - input.spread * 0.5) {
+      incompatibilityReason = `Fixed 150-pip SL (${stopLoss}) sits inside structural invalidation (${structuralInvalidation}); setup rejected`;
+    } else if (invDist < slDist * 0.15) {
+      incompatibilityReason = `Structural invalidation (${structuralInvalidation}) too tight relative to fixed 150-pip SL`;
+    } else if (!volatilityCompatible) {
+      incompatibilityReason = `Fixed 150-pip SL (${roundPrice(slDist)}) incompatible with current ATR (${roundPrice(atr)})`;
+    } else if (!frictionAcceptable) {
+      incompatibilityReason = `Spread + slippage (${roundPrice(friction)}) exceeds 25% of fixed 150-pip SL`;
+    } else {
+      slCoversInvalidation = true;
+    }
   }
 
-  const riskDist = Math.abs(entry - stopLoss);
-  if (riskDist <= 0) {
-    return {
-      id: 'risk_targets',
-      name: 'Multi-Target Risk-to-Reward',
-      direction: candidateDirection,
-      confirmed: false,
-      weight,
-      scoreContribution: 0,
-      evidence: ['Invalid zero risk distance'],
-      timeframe,
-      signalTimestamp: nowTs,
-      metrics: { rrTp1: null, rrTp2: null, rrTp3: null, riskPct: 0 },
-      zones: { entryPlan: null },
-    };
-  }
+  // Position sizing bounded strictly by max dollar risk and equity percentage (never increases after loss)
+  const riskPctInput = Number.isFinite(input.riskPerTradePct) ? input.riskPerTradePct : 1;
+  const maxRiskPctInput = Number.isFinite(input.maxRiskPct) ? input.maxRiskPct : 2;
+  const maxRiskUsdInput = Number.isFinite(input.maxRiskUsd) ? input.maxRiskUsd : 100;
+  const effectiveRiskPct = Math.min(riskPctInput, maxRiskPctInput);
+  const pctRiskUsd = Math.max(0, accountBalanceUsd) * (effectiveRiskPct / 100);
+  const riskAmountUsd = roundPrice(Math.min(maxRiskUsdInput, pctRiskUsd));
+  const stopWithFriction = slDist + slippage;
+  const positionUnits =
+    stopWithFriction > 0 && riskAmountUsd > 0
+      ? Number((riskAmountUsd / stopWithFriction).toFixed(symbol === 'BTCUSD' ? 4 : 2))
+      : 0;
 
-  // Entry zone validation
   const entryZoneLow = input.entryZoneHint
     ? roundPrice(Math.min(input.entryZoneHint.low, entry))
-    : roundPrice(entry - riskDist * 0.2);
+    : roundPrice(entry - slDist * 0.2);
   const entryZoneHigh = input.entryZoneHint
     ? roundPrice(Math.max(input.entryZoneHint.high, entry))
-    : roundPrice(entry + riskDist * 0.2);
+    : roundPrice(entry + slDist * 0.2);
 
-  // Align TP1 / TP2 / TP3 to R multiples anchored with opposing liquidity magnets
-  const opposingPrices = input.opposingClusters
-    .filter((c) => (side === 'BUY' ? c.price > entry : c.price < entry))
-    .map((c) => c.price)
-    .sort((a, b) => (side === 'BUY' ? a - b : b - a));
+  const confirmed = slCoversInvalidation && positionUnits > 0;
 
-  const dirSign = side === 'BUY' ? 1 : -1;
-  const rawTp1 = entry + dirSign * riskDist * 1.5;
-  const rawTp2 = entry + dirSign * riskDist * 2.5;
-  const rawTp3 = entry + dirSign * riskDist * 4.0;
-
-  // Snap TP1/TP2/TP3 conservatively toward nearby opposing liquidity if it satisfies min R:R
-  const pickTarget = (minR: number, fallback: number, prevTarget: number): number => {
-    const match = opposingPrices.find((p) => {
-      const r = Math.abs(p - entry) / riskDist;
-      const ahead = side === 'BUY' ? p > prevTarget : p < prevTarget;
-      return ahead && r >= minR && r <= minR + 1.2;
-    });
-    return roundPrice(match ?? fallback);
-  };
-
-  const tp1 = pickTarget(1.5, rawTp1, entry);
-  const tp2 = pickTarget(2.3, rawTp2, tp1);
-  const tp3 = pickTarget(3.5, rawTp3, tp2);
-
-  const rr1 = Math.abs(tp1 - entry) / riskDist;
-  const rr2 = Math.abs(tp2 - entry) / riskDist;
-  const rr3 = Math.abs(tp3 - entry) / riskDist;
-
-  // Enforce strict minimum Risk/Reward & maximum risk cap
-  const effectiveRiskPct = Math.min(input.riskPerTradePct, input.maxRiskPct);
-  const riskAmountUsd = roundPrice(accountBalanceUsd * (effectiveRiskPct / 100));
-  const positionUnits = Number((riskAmountUsd / riskDist).toFixed(input.symbol === 'BTCUSD' ? 4 : 2));
-
-  const rrValid = rr1 >= 1.45 && rr2 >= 2.2 && rr3 >= 3.2 && positionUnits > 0;
-
-  const evidence = [
-    `Entry ${entry} | Structural SL ${stopLoss} (Risk dist ${roundPrice(riskDist)})`,
-    `Targets: TP1 ${tp1} (${rr1.toFixed(2)}R) | TP2 ${tp2} (${rr2.toFixed(2)}R) | TP3 ${tp3} (${rr3.toFixed(2)}R)`,
-    `Paper Risk: ${effectiveRiskPct.toFixed(2)}% ($${riskAmountUsd.toFixed(2)}, ${positionUnits} units)`,
-  ];
+  const evidence = confirmed
+    ? [
+        `Fixed 150p SL @ ${stopLoss} covers structural invalidation (${structuralInvalidation}) | Pip=$${pipSize.toFixed(2)}`,
+        `Targets: TP1 ${tp1} (+300p / 2R) | TP2 ${tp2} (+450p / 3R) | TP3 ${tp3} (+600p / 4R)`,
+        `Max-risk capped sizing: $${riskAmountUsd.toFixed(2)} (${positionUnits} units, spread+slippage $${friction.toFixed(2)})`,
+      ]
+    : [incompatibilityReason || 'Fixed 150-pip SL incompatible with market structure / risk bounds'];
 
   return {
     id: 'risk_targets',
     name: 'Multi-Target Risk-to-Reward',
     direction: candidateDirection,
-    confirmed: rrValid,
+    confirmed,
     weight,
-    scoreContribution: rrValid ? weight : 0,
+    scoreContribution: confirmed ? weight : 0,
     evidence,
     timeframe,
     signalTimestamp: nowTs,
     metrics: {
-      entry,
-      stopLoss,
-      tp1,
-      tp2,
-      tp3,
-      rrTp1: Number(rr1.toFixed(2)),
-      rrTp2: Number(rr2.toFixed(2)),
-      rrTp3: Number(rr3.toFixed(2)),
+      pipSize,
+      slPips: FIXED_TRADE_PIPS.SL,
+      tp1Pips: FIXED_TRADE_PIPS.TP1,
+      tp2Pips: FIXED_TRADE_PIPS.TP2,
+      tp3Pips: FIXED_TRADE_PIPS.TP3,
+      entry: confirmed ? entry : null,
+      stopLoss: confirmed ? stopLoss : null,
+      tp1: confirmed ? tp1 : null,
+      tp2: confirmed ? tp2 : null,
+      tp3: confirmed ? tp3 : null,
+      structuralInvalidation,
+      fixedSlCompatible: slCoversInvalidation,
+      rrTp1: 2.0,
+      rrTp2: 3.0,
+      rrTp3: 4.0,
       riskAmountUsd,
       riskPct: effectiveRiskPct,
       positionUnits,
     },
     zones: {
-      entryPlan: rrValid
+      entryPlan: confirmed
         ? {
             direction: side,
             entry,
@@ -212,9 +241,15 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
             tp1,
             tp2,
             tp3,
-            riskRewardTp1: Number(rr1.toFixed(2)),
-            riskRewardTp2: Number(rr2.toFixed(2)),
-            riskRewardTp3: Number(rr3.toFixed(2)),
+            pipSize,
+            slPips: FIXED_TRADE_PIPS.SL,
+            tp1Pips: FIXED_TRADE_PIPS.TP1,
+            tp2Pips: FIXED_TRADE_PIPS.TP2,
+            tp3Pips: FIXED_TRADE_PIPS.TP3,
+            structuralInvalidation: structuralInvalidation!,
+            riskRewardTp1: 2.0,
+            riskRewardTp2: 3.0,
+            riskRewardTp3: 4.0,
             positionUnits,
             riskAmountUsd,
             riskPct: effectiveRiskPct,

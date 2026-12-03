@@ -43,7 +43,17 @@
 | TRADE-01, TRADE-02, TRADE-03, NOTIF-01, BT-01 | Phase 3 | Complete |
 | CHART-01, UI-01 | Phase 4 | Complete |
 | Acceptance Verification & E2E Visual Audit | Phase 5 | Complete |
+| PIP-01, PIP-02, VAL-01, MGMT-01, CHART-02, RISK-01, BT-02 | Phase 6 | Complete |
+
+### Phase 6: Fixed SL & Multi-Target Engine Requirements
+- [x] **PIP-01**: Fixed SL = 150 pips (1R), TP1 = 300 pips (2R), TP2 = 450 pips (3R), TP3 = 600 pips (4R) across signal engine, paper trades, and backtester.
+- [x] **PIP-02**: XAUUSD `$0.10/pip` (`$0.01` precision) and provider/runtime-configurable BTCUSD pip size.
+- [x] **VAL-01**: Reject setup if fixed 150-pip SL is incompatible with structural technical invalidation level or volatility/friction thresholds.
+- [x] **MGMT-01**: Strict single active trade per asset with configurable TP1/TP2 partial close percentages and remaining position preservation until TP3 or SL full close.
+- [x] **CHART-02**: Chart levels for ENTRY, STOP LOSS - 150 PIPS, TP1 - 300 PIPS, TP2 - 450 PIPS, TP3 - 600 PIPS with exact price, pip distance, trade status, hit state, and remaining position %.
+- [x] **RISK-01**: Configurable max risk per trade, daily loss lockout, max drawdown lockout, anti-martingale sizing, and stale-data entry block.
+- [x] **BT-02**: Independent XAUUSD & BTCUSD 150/300/450/600p backtesting reporting TP1/TP2/TP3/SL hit rates, average R, profit factor, max drawdown, gross vs friction vs net P&L.
 
 ---
 *Requirements defined: 2026-12-03*
-*Last updated: 2026-12-03 after Phase 5 verification*
+*Last updated: 2026-12-03 after Phase 6 verification*

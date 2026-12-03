@@ -115,6 +115,47 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
     res.json(orchestrator.getBootstrapState());
   });
 
+  router.get('/config/risk', (_req: Request, res: Response) => {
+    res.json({
+      riskProtection: orchestrator.paperEngine.getRiskProtectionState(),
+      pipSpecs: {
+        XAUUSD: orchestrator.marketData.getProviderStatus('XAUUSD').pipSpec,
+        BTCUSD: orchestrator.marketData.getProviderStatus('BTCUSD').pipSpec,
+      },
+    });
+  });
+
+  router.post('/config/risk', (req: Request, res: Response) => {
+    const {
+      btcPipSize,
+      maxRiskPerTradeUsd,
+      maxDailyLossUsd,
+      maxDrawdownPct,
+      tp1ClosePct,
+      tp2ClosePct,
+    } = (req.body || {}) as Record<string, unknown>;
+
+    if (typeof btcPipSize === 'number' && btcPipSize > 0) {
+      orchestrator.marketData.setCustomPipSize('BTCUSD', btcPipSize);
+    }
+    const riskProtection = orchestrator.paperEngine.updateRiskConfig({
+      maxRiskPerTradeUsd: typeof maxRiskPerTradeUsd === 'number' ? maxRiskPerTradeUsd : undefined,
+      maxDailyLossUsd: typeof maxDailyLossUsd === 'number' ? maxDailyLossUsd : undefined,
+      maxDrawdownPct: typeof maxDrawdownPct === 'number' ? maxDrawdownPct : undefined,
+      tp1ClosePct: typeof tp1ClosePct === 'number' ? tp1ClosePct : undefined,
+      tp2ClosePct: typeof tp2ClosePct === 'number' ? tp2ClosePct : undefined,
+    });
+    orchestrator.evaluateSymbol('XAUUSD', false);
+    orchestrator.evaluateSymbol('BTCUSD', false);
+    res.json({
+      riskProtection,
+      pipSpecs: {
+        XAUUSD: orchestrator.marketData.getProviderStatus('XAUUSD').pipSpec,
+        BTCUSD: orchestrator.marketData.getProviderStatus('BTCUSD').pipSpec,
+      },
+    });
+  });
+
   router.get('/logs', (_req: Request, res: Response) => {
     res.json({ logs: orchestrator.getLogs() });
   });

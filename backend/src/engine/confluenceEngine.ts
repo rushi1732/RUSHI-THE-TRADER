@@ -4,6 +4,7 @@ import type {
   ConfluenceSignal,
   Direction,
   ProviderStatus,
+  RiskProtectionState,
   StrategyOutput,
   Timeframe,
 } from '../../../shared/types.js';
@@ -26,6 +27,8 @@ export interface EvaluateConfluenceParams {
   providerStatus: ProviderStatus;
   accountBalanceUsd: number;
   spread: number;
+  slippage?: number;
+  riskProtection?: RiskProtectionState;
   lastEmittedSignalBarTime?: number | null;
 }
 
@@ -41,6 +44,8 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     providerStatus,
     accountBalanceUsd,
     spread,
+    slippage,
+    riskProtection,
     lastEmittedSignalBarTime = null,
   } = params;
 
@@ -88,7 +93,7 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     candidateDirection = 'BEARISH';
   }
 
-  // Extract entry zone & invalidation hints from OB/FVG, Fib OTE, and Sweeps
+  // Extract entry zone & structural invalidation hints from Sweeps, OB/FVG, Fib OTE, and SMC
   const invHint =
     typeof sweeps.metrics.invalidationLevel === 'number'
       ? sweeps.metrics.invalidationLevel
@@ -110,16 +115,21 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     if (z) entryZoneHint = { low: z.low, high: z.high };
   }
 
-  // Run Strategy 6: Multi-Target Risk-to-Reward using candidate direction & structural invalidation
+  const maxRiskUsd = riskProtection?.maxRiskPerTradeUsd ?? config.paperMaxRiskUsd;
+
+  // Run Strategy 6: Fixed 150-pip SL & 300/450/600-pip Multi-Target Risk-to-Reward
   const riskTargets = analyzeRiskTargets({
     symbol,
     candles: execCandles,
     timeframe: primaryTimeframe,
     candidateDirection,
     accountBalanceUsd,
+    maxRiskUsd,
     riskPerTradePct: config.paperRiskPerTradePct,
     maxRiskPct: config.paperMaxRiskPct,
     spread,
+    slippage,
+    pipSize: providerStatus.pipSpec.pipSize,
     invalidationHint: invHint,
     entryZoneHint,
     opposingClusters: heatmap.clusters,
@@ -137,7 +147,6 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
   ];
 
   // Transparent 0-100 Confluence Score calculation
-  // Sum aligned strategy contributions, penalize strong opposing confirmed strategies
   let rawScore = 0;
   let opposingConfirmedScore = 0;
   let alignedConfirmedCount = 0;
@@ -152,7 +161,6 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
         rawScore -= Math.round(s.weight * 0.5);
       }
     }
-    // Bonus alignment for HTF + MTF + LTF concordance (capped cleanly at 100)
     if (mtf.htfBias === candidateDirection) rawScore += 6;
     if (mtf.ltfTrigger === candidateDirection) rawScore += 6;
   }
@@ -168,13 +176,16 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     opposingConfirmedScore,
     strategies: allStrategies,
     smcRegime: smc.regime,
+    smcStrategy: smc.output,
     killzoneStrategy: killzones,
     riskStrategy: riskTargets,
     obStrategy: obFvg,
     fibStrategy: fibOte,
     sweepStrategy: sweeps,
+    heatmapStrategy: heatmap.output,
     mtf,
     providerStatus,
+    riskProtection,
     latestClosedBarTime: mtf.latestClosedBarTime,
     lastEmittedSignalBarTime,
     priceSource: providerStatus.primarySource,

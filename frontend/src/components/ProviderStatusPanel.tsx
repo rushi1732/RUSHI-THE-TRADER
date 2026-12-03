@@ -79,12 +79,15 @@ export function ProviderStatusPanel({ providers }: ProviderStatusPanelProps) {
                 </div>
               </div>
 
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
                 <span className="flex items-center gap-1">
                   <Activity className="h-3 w-3" /> Last Tick: {formatUtcTime(st.lastTickAt)}
                 </span>
-                {st.errorMessage && <span className="text-rose-400">{st.errorMessage}</span>}
+                <span className="font-mono-num text-[10px] text-slate-300">
+                  Pip: ${st.pipSpec.pipSize.toFixed(2)} ({st.pipSpec.providerRule})
+                </span>
               </div>
+              {st.errorMessage && <div className="text-[11px] text-rose-400">{st.errorMessage}</div>}
             </div>
           );
         })}

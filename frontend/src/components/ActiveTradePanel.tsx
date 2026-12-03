@@ -1,5 +1,12 @@
 import { Lock, ShieldCheck, Target } from 'lucide-react';
-import type { AssetSymbol, PaperTrade, TradeState } from '../../../shared/types';
+import {
+  FIXED_TRADE_PIPS,
+  type AssetSymbol,
+  type InstrumentPipSpec,
+  type PaperTrade,
+  type RiskProtectionState,
+  type TradeState,
+} from '../../../shared/types';
 import { formatPrice, formatSessionLabel, formatUsd, formatUtcTime } from '../utils/format';
 
 interface ActiveTradePanelProps {
@@ -7,6 +14,8 @@ interface ActiveTradePanelProps {
   activeTrade: PaperTrade | null;
   tradeState: TradeState;
   currentPrice: number | null;
+  pipSpec?: InstrumentPipSpec;
+  riskProtection?: RiskProtectionState;
 }
 
 const PIPELINE_STATES: Array<{ state: TradeState; short: string }> = [
@@ -24,10 +33,29 @@ export function ActiveTradePanel({
   activeTrade,
   tradeState,
   currentPrice,
+  pipSpec,
+  riskProtection,
 }: ActiveTradePanelProps) {
   const totalPnl = activeTrade
     ? activeTrade.realizedPnlUsd + activeTrade.unrealizedPnlUsd
     : 0;
+  const pipSize = pipSpec?.pipSize ?? (symbol === 'XAUUSD' ? 0.1 : 1.0);
+  const remPct =
+    activeTrade && activeTrade.positionUnits > 0
+      ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)
+      : 0;
+  const pipsAway = (level: number) =>
+    currentPrice !== null ? `${Math.round((Math.abs(level - currentPrice) / pipSize) * 10) / 10}p` : '—';
+  const entryPips =
+    activeTrade && currentPrice !== null
+      ? Math.round(
+          ((activeTrade.side === 'BUY'
+            ? currentPrice - activeTrade.entryPrice
+            : activeTrade.entryPrice - currentPrice) /
+            pipSize) *
+            10
+        ) / 10
+      : null;
 
   return (
     <section aria-label="Active Paper Trade" className="border border-[#1c283d] bg-[#0b111d]">
@@ -76,15 +104,39 @@ export function ActiveTradePanel({
             No active paper position for {symbol}.
           </p>
           <p className="mt-1 text-[11px] text-slate-400">
-            Single-active-trade slot is open. Engine will only execute once full multi-timeframe confluence, entry zone, trigger, R:R, and live data checks pass.
+            Fixed-Pip Rules: SL -{FIXED_TRADE_PIPS.SL}p (1R) · TP1 +{FIXED_TRADE_PIPS.TP1}p (2R) · TP2 +{FIXED_TRADE_PIPS.TP2}p (3R) · TP3 +{FIXED_TRADE_PIPS.TP3}p (4R) · 1 pip = ${pipSize.toFixed(2)}
           </p>
+          {riskProtection && (
+            <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[10px]">
+              <span
+                className={`border px-2 py-0.5 font-semibold ${
+                  riskProtection.dailyLossLocked
+                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                }`}
+              >
+                Daily P&amp;L: {formatUsd(riskProtection.dailyRealizedPnlUsd, true)} / Cap -{formatUsd(riskProtection.maxDailyLossUsd)}
+              </span>
+              <span
+                className={`border px-2 py-0.5 font-semibold ${
+                  riskProtection.drawdownLocked
+                    ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                }`}
+              >
+                DD: {riskProtection.currentDrawdownPct.toFixed(2)}% / Max {riskProtection.maxDrawdownPct.toFixed(2)}%
+              </span>
+            </div>
+          )}
         </div>
       ) : (
         <div className="space-y-3 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2 border border-[#1c283d] bg-[#080d17] px-3 py-2.5">
             <div>
-              <span className="font-mono-num block text-[10px] text-slate-400">{activeTrade.id}</span>
-              <div className="mt-0.5 flex items-center gap-2">
+              <span className="font-mono-num block text-[10px] text-slate-400">
+                {activeTrade.id} · 1 pip = ${pipSize.toFixed(2)}
+              </span>
+              <div className="mt-0.5 flex flex-wrap items-center gap-2">
                 <span
                   className={`text-sm font-bold ${
                     activeTrade.side === 'BUY' ? 'text-emerald-400' : 'text-rose-400'
@@ -92,8 +144,8 @@ export function ActiveTradePanel({
                 >
                   {activeTrade.side} {activeTrade.symbol}
                 </span>
-                <span className="font-mono-num text-xs text-slate-300">
-                  {activeTrade.remainingUnits} / {activeTrade.positionUnits} units open
+                <span className="border border-[#d4a84f]/40 bg-[#d4a84f]/10 px-1.5 py-0.5 font-mono-num text-[10px] font-semibold text-[#f0cf88]">
+                  {remPct}% REM ({activeTrade.remainingUnits}/{activeTrade.positionUnits})
                 </span>
               </div>
             </div>
@@ -113,42 +165,69 @@ export function ActiveTradePanel({
           <div className="grid grid-cols-2 gap-2 text-xs sm:grid-cols-3">
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
               <span className="block text-[10px] text-slate-400">ENTRY</span>
-              <span className="font-mono-num font-semibold text-[#e9c273]">
+              <span className="font-mono-num block font-semibold text-[#e9c273]">
                 {formatPrice(activeTrade.entryPrice, symbol)}
               </span>
+              {entryPips !== null && (
+                <span
+                  className={`font-mono-num text-[10px] ${
+                    entryPips >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {entryPips >= 0 ? '+' : ''}
+                  {entryPips} pips
+                </span>
+              )}
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
               <span className="block text-[10px] text-slate-400">MARK PRICE</span>
-              <span className="font-mono-num font-semibold text-white">
+              <span className="font-mono-num block font-semibold text-white">
                 {formatPrice(currentPrice, symbol)}
               </span>
+              <span className="text-[10px] text-slate-400">Status: {activeTrade.state}</span>
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
-              <span className="block text-[10px] text-slate-400">STOP LOSS</span>
-              <span className="font-mono-num font-semibold text-rose-400">
+              <span className="block text-[10px] text-slate-400">
+                STOP LOSS (-{FIXED_TRADE_PIPS.SL}p · 1R)
+              </span>
+              <span className="font-mono-num block font-semibold text-rose-400">
                 {formatPrice(activeTrade.stopLoss, symbol)}
               </span>
+              <span className="font-mono-num text-[10px] text-slate-400">
+                {pipsAway(activeTrade.stopLoss)} away
+              </span>
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
               <span className="block text-[10px] text-slate-400">
-                TP1 {activeTrade.tp1HitAt ? '(HIT)' : '(40%)'}
+                TP1 (+{FIXED_TRADE_PIPS.TP1}p · 2R) {activeTrade.tp1HitAt ? '[HIT]' : ''}
               </span>
-              <span className="font-mono-num font-semibold text-emerald-400">
+              <span className="font-mono-num block font-semibold text-emerald-400">
                 {formatPrice(activeTrade.tp1, symbol)}
               </span>
+              <span className="font-mono-num text-[10px] text-slate-400">
+                {activeTrade.tp1HitAt ? 'Partial Closed' : `${pipsAway(activeTrade.tp1)} away`}
+              </span>
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
               <span className="block text-[10px] text-slate-400">
-                TP2 {activeTrade.tp2HitAt ? '(HIT)' : '(35%)'}
+                TP2 (+{FIXED_TRADE_PIPS.TP2}p · 3R) {activeTrade.tp2HitAt ? '[HIT]' : ''}
               </span>
-              <span className="font-mono-num font-semibold text-emerald-400">
+              <span className="font-mono-num block font-semibold text-emerald-400">
                 {formatPrice(activeTrade.tp2, symbol)}
+              </span>
+              <span className="font-mono-num text-[10px] text-slate-400">
+                {activeTrade.tp2HitAt ? 'Partial Closed' : `${pipsAway(activeTrade.tp2)} away`}
               </span>
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
-              <span className="block text-[10px] text-slate-400">TP3 (CLOSES)</span>
-              <span className="font-mono-num font-semibold text-emerald-300">
+              <span className="block text-[10px] text-slate-400">
+                TP3 (+{FIXED_TRADE_PIPS.TP3}p · 4R) {activeTrade.tp3HitAt ? '[HIT]' : '(CLOSES)'}
+              </span>
+              <span className="font-mono-num block font-semibold text-emerald-300">
                 {formatPrice(activeTrade.tp3, symbol)}
+              </span>
+              <span className="font-mono-num text-[10px] text-slate-400">
+                {activeTrade.tp3HitAt ? 'Full Close' : `${pipsAway(activeTrade.tp3)} away`}
               </span>
             </div>
           </div>

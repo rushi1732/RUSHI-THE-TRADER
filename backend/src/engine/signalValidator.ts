@@ -1,14 +1,16 @@
-import type {
-  AssetSymbol,
-  ConfluenceSignal,
-  Direction,
-  MarketStructureRegime,
-  ProviderStatus,
-  SignalAction,
-  SignalGateCheck,
-  StrategyOutput,
-  Timeframe,
-  TradingSessionName,
+import {
+  FIXED_TRADE_PIPS,
+  type AssetSymbol,
+  type ConfluenceSignal,
+  type Direction,
+  type MarketStructureRegime,
+  type ProviderStatus,
+  type RiskProtectionState,
+  type SignalAction,
+  type SignalGateCheck,
+  type StrategyOutput,
+  type Timeframe,
+  type TradingSessionName,
 } from '../../../shared/types.js';
 import type { MtfSummary } from './mtfAnalyzer.js';
 
@@ -21,13 +23,16 @@ export interface SignalValidationInput {
   opposingConfirmedScore: number;
   strategies: StrategyOutput[];
   smcRegime: MarketStructureRegime;
+  smcStrategy: StrategyOutput;
   killzoneStrategy: StrategyOutput;
   riskStrategy: StrategyOutput;
   obStrategy: StrategyOutput;
   fibStrategy: StrategyOutput;
   sweepStrategy: StrategyOutput;
+  heatmapStrategy: StrategyOutput;
   mtf: MtfSummary;
   providerStatus: ProviderStatus;
+  riskProtection?: RiskProtectionState;
   latestClosedBarTime: number;
   lastEmittedSignalBarTime: number | null;
   priceSource: string;
@@ -45,13 +50,16 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     opposingConfirmedScore,
     strategies,
     smcRegime,
+    smcStrategy,
     killzoneStrategy,
     riskStrategy,
     obStrategy,
     fibStrategy,
     sweepStrategy,
+    heatmapStrategy,
     mtf,
     providerStatus,
+    riskProtection,
     latestClosedBarTime,
     lastEmittedSignalBarTime,
     priceSource,
@@ -60,12 +68,24 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const activeSession = (killzoneStrategy.metrics.session as TradingSessionName) || 'OFF_SESSION';
   const inKillzone = Boolean(killzoneStrategy.metrics.inKillzone);
   const entryPlan = riskStrategy.zones?.entryPlan || null;
+  const pipSize = providerStatus.pipSpec.pipSize;
 
   const hasValidEntryZone =
     candidateDirection !== 'NEUTRAL' &&
     ((obStrategy.direction === candidateDirection && obStrategy.confirmed) ||
       (fibStrategy.direction === candidateDirection && fibStrategy.confirmed) ||
       (sweepStrategy.direction === candidateDirection && sweepStrategy.confirmed));
+
+  const structureConfirmed =
+    candidateDirection !== 'NEUTRAL' &&
+    smcRegime !== 'CONSOLIDATION' &&
+    smcStrategy.direction === candidateDirection &&
+    smcStrategy.confirmed;
+
+  const liquidityConfirmed =
+    candidateDirection !== 'NEUTRAL' &&
+    ((sweepStrategy.direction === candidateDirection && sweepStrategy.confirmed) ||
+      (heatmapStrategy.direction === candidateDirection && heatmapStrategy.confirmed));
 
   const hasConfirmedTrigger =
     candidateDirection !== 'NEUTRAL' &&
@@ -78,26 +98,43 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     (mtf.htfBias === candidateDirection || mtf.htfBias === 'NEUTRAL') &&
     opposingConfirmedScore <= 18;
 
+  const riskProtectionOk =
+    !riskProtection || (!riskProtection.dailyLossLocked && !riskProtection.drawdownLocked);
+
   const notDuplicateBar =
     lastEmittedSignalBarTime === null || latestClosedBarTime > lastEmittedSignalBarTime;
 
   const gates: SignalGateCheck[] = [
     {
-      name: 'Market Data Integrity',
+      name: 'Market Data Freshness & Integrity',
       passed: providerStatus.entryAllowed,
       detail: providerStatus.entryAllowed
-        ? `Live feed healthy (${providerStatus.primarySource})`
+        ? `Live feed healthy (${providerStatus.primarySource}, ${providerStatus.pipSpec.providerRule})`
         : providerStatus.entryBlockedReason || 'Data disconnected or delayed',
     },
     {
-      name: 'Confluence Score Threshold',
+      name: '8-Strategy Confluence Threshold',
       passed: confluenceScore >= CONFLUENCE_THRESHOLD,
       detail: `${confluenceScore}/100 (minimum ${CONFLUENCE_THRESHOLD} required)`,
     },
     {
-      name: 'Non-Conflicting MTF Bias',
+      name: 'Multi-Timeframe Alignment',
       passed: noHtfConflict,
-      detail: `HTF=${mtf.htfBias}, Candidate=${candidateDirection}, OpposingWeight=${opposingConfirmedScore}`,
+      detail: `HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}, Candidate=${candidateDirection}, Opposing=${opposingConfirmedScore}`,
+    },
+    {
+      name: 'Market Structure Confirmation',
+      passed: structureConfirmed,
+      detail: structureConfirmed
+        ? `${smcRegime.replace(/_/g, ' ')} confirmed`
+        : `Structure ${smcRegime.replace(/_/g, ' ')} not confirmed in ${candidateDirection} direction`,
+    },
+    {
+      name: 'Liquidity Conditions',
+      passed: liquidityConfirmed,
+      detail: liquidityConfirmed
+        ? 'Liquidity sweep / magnet pool aligned with trade objective'
+        : 'Liquidity sweep or opposing liquidity draw not yet confirmed',
     },
     {
       name: 'Valid Institutional Entry Zone',
@@ -107,16 +144,25 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
         : 'Price has not reached a confirmed OB/FVG/OTE entry zone',
     },
     {
-      name: 'Closed-Candle Trigger Confirmation',
+      name: 'Closed-Candle Trigger Closure',
       passed: hasConfirmedTrigger,
       detail: `Confirmed aligned strategies: ${alignedConfirmedCount}/8, LTF trigger: ${mtf.ltfTrigger}`,
     },
     {
-      name: 'Risk-to-Reward & Structural SL',
+      name: 'Fixed 150p SL & 1:2/1:3/1:4 R:R Compatibility',
       passed: entryPlan !== null && riskStrategy.confirmed,
       detail: entryPlan
-        ? `SL ${entryPlan.stopLoss}, TP1 ${entryPlan.riskRewardTp1}R, TP2 ${entryPlan.riskRewardTp2}R`
-        : 'No valid structural invalidation & R:R >= 1.45R',
+        ? `SL ${entryPlan.stopLoss} (-150p) compatible with invalidation ${entryPlan.structuralInvalidation} | TP1 +300p / TP2 +450p / TP3 +600p`
+        : riskStrategy.evidence[0] || 'Fixed 150-pip SL incompatible with structural invalidation or friction',
+    },
+    {
+      name: 'Daily Loss & Drawdown Protection',
+      passed: riskProtectionOk,
+      detail: riskProtectionOk
+        ? 'Within daily loss and max drawdown guardrails'
+        : riskProtection?.dailyLossLocked
+          ? `Max daily loss reached ($${Math.abs(riskProtection.dailyRealizedPnlUsd).toFixed(2)} / $${riskProtection.maxDailyLossUsd.toFixed(2)})`
+          : `Max drawdown cap reached (${riskProtection?.currentDrawdownPct.toFixed(2)}% / ${riskProtection?.maxDrawdownPct.toFixed(2)}%)`,
     },
     {
       name: 'Signal Deduplication',
@@ -134,11 +180,15 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
 
   if (!providerStatus.entryAllowed) {
     statusLabel = providerStatus.health === 'DELAYED' ? 'DATA DELAYED' : 'DATA DISCONNECTED';
+  } else if (!riskProtectionOk) {
+    statusLabel = 'RISK LIMIT LOCKOUT';
   } else if (allPassed && entryPlan) {
     action = entryPlan.direction;
     statusLabel = `CONFIRMED ${entryPlan.direction}`;
   } else if (!hasValidEntryZone) {
     statusLabel = 'WAITING FOR VALID ENTRY ZONE';
+  } else if (!riskStrategy.confirmed) {
+    statusLabel = 'REJECTED — 150P SL INCOMPATIBLE';
   } else {
     statusLabel = 'WAITING FOR CONFIRMATION';
   }
@@ -169,7 +219,12 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     tp1: approvedPlan ? approvedPlan.tp1 : null,
     tp2: approvedPlan ? approvedPlan.tp2 : null,
     tp3: approvedPlan ? approvedPlan.tp3 : null,
-    riskRewardRatio: approvedPlan ? approvedPlan.riskRewardTp2 : null,
+    pipSize,
+    slPips: FIXED_TRADE_PIPS.SL,
+    tp1Pips: FIXED_TRADE_PIPS.TP1,
+    tp2Pips: FIXED_TRADE_PIPS.TP2,
+    tp3Pips: FIXED_TRADE_PIPS.TP3,
+    riskRewardRatio: approvedPlan ? approvedPlan.riskRewardTp3 : null,
     positionUnits: approvedPlan ? approvedPlan.positionUnits : null,
     riskAmountUsd: approvedPlan ? approvedPlan.riskAmountUsd : null,
     strategies,

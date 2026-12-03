@@ -2,10 +2,10 @@
 gsd_state_version: '1.0'
 status: complete
 progress:
-  total_phases: 5
-  completed_phases: 5
-  total_plans: 5
-  completed_plans: 5
+  total_phases: 6
+  completed_phases: 6
+  total_plans: 6
+  completed_plans: 6
   percent: 100
 ---
 
@@ -16,14 +16,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-03)
 
 **Core value:** Strict single-active-trade discipline per instrument (`XAUUSD`, `BTCUSD`), transparent 8-strategy closed-candle confluence, unified chart/execution pricing, and persistent state across restarts.
-**Current focus:** Complete — all 5 phases built and verified
+**Current focus:** Complete — all 6 phases (including Fixed 150p SL & 300/450/600p Multi-Target Engine) built and verified
 
 ## Current Position
 
-Phase: 5 of 5 (Acceptance Test Suite & Live Browser Visual Polish)
+Phase: 6 of 6 (Fixed SL (150p) & Multi-Target (300/450/600p) Engine)
 Plan: 1 of 1 in current phase
 Status: Complete
-Last activity: 2026-12-03 — Verified full build, 6/6 acceptance test suites, live XAUUSD/BTCUSD streaming, and multi-viewport Playwright audit
+Last activity: 2026-12-03 — Verified full build, 9/9 acceptance tests, runtime /api/config/risk controls, and multi-viewport Chromium E2E audit
 
 Progress: [██████████] 100%
 

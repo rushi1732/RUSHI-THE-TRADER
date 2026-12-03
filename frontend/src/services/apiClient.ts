@@ -3,14 +3,30 @@ import type {
   BacktestReport,
   Candle,
   ConfluenceSignal,
+  InstrumentPipSpec,
   PaperAnalytics,
   PaperTrade,
   ProviderStatus,
+  RiskProtectionState,
   SystemLogItem,
   TerminalBootstrapState,
   Timeframe,
   TradeMilestoneEvent,
 } from '../../../shared/types';
+
+export interface RiskConfigPayload {
+  btcPipSize?: number;
+  maxRiskPerTradeUsd?: number;
+  maxDailyLossUsd?: number;
+  maxDrawdownPct?: number;
+  tp1ClosePct?: number;
+  tp2ClosePct?: number;
+}
+
+export interface RiskConfigResponse {
+  riskProtection: RiskProtectionState;
+  pipSpecs: Record<AssetSymbol, InstrumentPipSpec>;
+}
 
 export async function fetchBootstrap(): Promise<TerminalBootstrapState> {
   const res = await fetch('/api/bootstrap');
@@ -78,5 +94,21 @@ export async function fetchTradeEvents(tradeId: string): Promise<{ events: Trade
 export async function fetchLogs(): Promise<{ logs: SystemLogItem[] }> {
   const res = await fetch('/api/logs');
   if (!res.ok) throw new Error(`Logs HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchRiskConfig(): Promise<RiskConfigResponse> {
+  const res = await fetch('/api/config/risk');
+  if (!res.ok) throw new Error(`Risk config HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function updateRiskConfig(payload: RiskConfigPayload): Promise<RiskConfigResponse> {
+  const res = await fetch('/api/config/risk', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(`Update risk config HTTP ${res.status}`);
   return res.json();
 }

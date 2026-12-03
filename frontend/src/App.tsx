@@ -32,6 +32,8 @@ import {
   resetPaperAccount,
   runBacktest,
   setSignalTimeframe,
+  updateRiskConfig,
+  type RiskConfigPayload,
 } from './services/apiClient';
 import { TerminalWsClient } from './services/wsClient';
 
@@ -326,6 +328,38 @@ export function App() {
     applyBootstrap(boot);
   };
 
+  const handleUpdateRiskConfig = async (payload: RiskConfigPayload) => {
+    const res = await updateRiskConfig(payload);
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            analytics: {
+              ...prev.analytics,
+              riskProtection: res.riskProtection,
+            },
+            assets: {
+              ...prev.assets,
+              XAUUSD: {
+                ...prev.assets.XAUUSD,
+                providerStatus: {
+                  ...prev.assets.XAUUSD.providerStatus,
+                  pipSpec: res.pipSpecs.XAUUSD,
+                },
+              },
+              BTCUSD: {
+                ...prev.assets.BTCUSD,
+                providerStatus: {
+                  ...prev.assets.BTCUSD.providerStatus,
+                  pipSpec: res.pipSpecs.BTCUSD,
+                },
+              },
+            },
+          }
+        : prev
+    );
+  };
+
   if (loadError && !state) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-[#060910] p-6 text-center">
@@ -405,6 +439,8 @@ export function App() {
           <div className="lg:col-span-4">
             <SignalPanel
               signal={activeSnap.signal}
+              pipSpec={activeSnap.providerStatus.pipSpec}
+              riskProtection={state.analytics.riskProtection}
               onSelectEngineTimeframe={handleSetEngineTimeframe}
             />
           </div>
@@ -417,6 +453,8 @@ export function App() {
               activeTrade={activeSnap.activeTrade}
               tradeState={activeSnap.tradeState}
               currentPrice={activeSnap.quote?.mid ?? null}
+              pipSpec={activeSnap.providerStatus.pipSpec}
+              riskProtection={state.analytics.riskProtection}
             />
           </div>
         </div>
@@ -432,7 +470,13 @@ export function App() {
           analytics={state.analytics}
           selectedAsset={selectedAsset}
           latestBacktests={state.latestBacktests}
+          riskProtection={state.analytics.riskProtection}
+          pipSpecs={{
+            XAUUSD: state.assets.XAUUSD.providerStatus.pipSpec,
+            BTCUSD: state.assets.BTCUSD.providerStatus.pipSpec,
+          }}
           onRunBacktest={handleRunBacktest}
+          onUpdateRiskConfig={handleUpdateRiskConfig}
         />
 
         {/* 10 & 11. Data Provider Status & System Logs */}
