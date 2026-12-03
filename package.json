@@ -1,0 +1,14 @@
+{
+  "name": "gold-btc-institutional-terminal",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "AI-Powered Institutional Gold (XAUUSD) & Bitcoin (BTCUSD) Multi-Strategy Analysis & Paper Trading Terminal",
+  "scripts": {
+    "dev": "node scripts/dev.mjs",
+    "build": "npm --prefix backend run build && npm --prefix frontend run build",
+    "start": "npm --prefix backend run start",
+    "test": "npm --prefix backend test",
+    "typecheck": "npm --prefix backend run typecheck && npm --prefix frontend run typecheck"
+  }
+}

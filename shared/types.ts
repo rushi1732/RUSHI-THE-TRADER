@@ -1,0 +1,398 @@
+export type AssetSymbol = 'XAUUSD' | 'BTCUSD';
+
+export type Timeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d';
+
+export const SUPPORTED_ASSETS: readonly AssetSymbol[] = ['XAUUSD', 'BTCUSD'] as const;
+export const SUPPORTED_TIMEFRAMES: readonly Timeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const;
+
+export const TIMEFRAME_MS: Record<Timeframe, number> = {
+  '1m': 60_000,
+  '5m': 300_000,
+  '15m': 900_000,
+  '30m': 1_800_000,
+  '1h': 3_600_000,
+  '4h': 14_400_000,
+  '1d': 86_400_000,
+};
+
+export interface Candle {
+  symbol: AssetSymbol;
+  timeframe: Timeframe;
+  /** Bar open timestamp in UTC milliseconds */
+  time: number;
+  open: number;
+  high: number;
+  low: number;
+  close: number;
+  volume: number;
+  /** True only once time + TIMEFRAME_MS[timeframe] <= serverNow */
+  isClosed: boolean;
+  source: string;
+}
+
+export interface LiveQuote {
+  symbol: AssetSymbol;
+  bid: number;
+  ask: number;
+  mid: number;
+  spread: number;
+  timestamp: number;
+  source: string;
+  transport: 'WS' | 'REST';
+}
+
+export type DataHealthState = 'LIVE' | 'DELAYED' | 'DISCONNECTED';
+
+export interface ProviderStatus {
+  symbol: AssetSymbol;
+  health: DataHealthState;
+  primarySource: string;
+  activeTransport: 'WS' | 'REST';
+  lastTickAt: number | null;
+  lastClosedCandleAt: Record<Timeframe, number | null>;
+  latencyMs: number | null;
+  tickCount: number;
+  duplicateTicksDropped: number;
+  missingCandlesDetected: number;
+  reconnectAttempts: number;
+  rateLimitBackoffs: number;
+  errorMessage: string | null;
+  entryAllowed: boolean;
+  entryBlockedReason: string | null;
+}
+
+export type Direction = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+
+export type StrategyId =
+  | 'smc_structure'
+  | 'ob_fvg'
+  | 'ict_killzones'
+  | 'fibonacci_ote'
+  | 'liquidity_sweeps'
+  | 'risk_targets'
+  | 'rsi_divergence'
+  | 'liquidity_heatmap';
+
+export interface LiquidityCluster {
+  side: 'BSL' | 'SSL';
+  price: number;
+  zoneLow: number;
+  zoneHigh: number;
+  strength: number;
+  touches: number;
+  distanceAbs: number;
+  distancePct: number;
+  label: string;
+  isMagnet: boolean;
+  estimatedFromOhlcv: true;
+}
+
+export interface OrderBlockZone {
+  type: 'BULLISH_OB' | 'BEARISH_OB';
+  low: number;
+  high: number;
+  barTime: number;
+  mitigated: boolean;
+  invalidated: boolean;
+}
+
+export interface FairValueGap {
+  type: 'BULLISH_FVG' | 'BEARISH_FVG';
+  low: number;
+  high: number;
+  barTime: number;
+  mitigated: boolean;
+  invalidated: boolean;
+}
+
+export interface StrategyOutput {
+  id: StrategyId;
+  name: string;
+  direction: Direction;
+  confirmed: boolean;
+  weight: number;
+  scoreContribution: number;
+  evidence: string[];
+  timeframe: Timeframe;
+  signalTimestamp: number;
+  metrics: Record<string, string | number | boolean | null>;
+  zones?: {
+    orderBlocks?: OrderBlockZone[];
+    fvgs?: FairValueGap[];
+    oteZone?: { low: number; high: number; level618: number; level705: number; level786: number } | null;
+    liquidityClusters?: LiquidityCluster[];
+    entryPlan?: {
+      direction: 'BUY' | 'SELL';
+      entry: number;
+      entryZoneLow: number;
+      entryZoneHigh: number;
+      stopLoss: number;
+      tp1: number;
+      tp2: number;
+      tp3: number;
+      riskRewardTp1: number;
+      riskRewardTp2: number;
+      riskRewardTp3: number;
+      positionUnits: number;
+      riskAmountUsd: number;
+      riskPct: number;
+    } | null;
+  };
+}
+
+export type SignalAction = 'BUY' | 'SELL' | 'WAITING';
+
+export type MarketStructureRegime =
+  | 'BULLISH_TREND'
+  | 'BEARISH_TREND'
+  | 'BULLISH_CHOCH'
+  | 'BEARISH_CHOCH'
+  | 'CONSOLIDATION';
+
+export type TradingSessionName =
+  | 'ASIAN_KILLZONE'
+  | 'LONDON_OPEN_KILLZONE'
+  | 'LONDON_SESSION'
+  | 'NY_AM_KILLZONE'
+  | 'LONDON_CLOSE_KILLZONE'
+  | 'NY_PM_SESSION'
+  | 'OFF_SESSION';
+
+export interface SignalGateCheck {
+  name: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface ConfluenceSignal {
+  symbol: AssetSymbol;
+  action: SignalAction;
+  statusLabel: string; // e.g. 'CONFIRMED BUY' | 'WAITING FOR CONFIRMATION' | 'WAITING FOR VALID ENTRY ZONE' | 'DATA DISCONNECTED'
+  confluenceScore: number; // 0-100, strictly NOT win probability
+  scoreDisclaimer: string;
+  direction: Direction;
+  timeframe: Timeframe;
+  htfBias: Direction;
+  mtfSetup: Direction;
+  ltfTrigger: Direction;
+  marketStructure: MarketStructureRegime;
+  activeSession: TradingSessionName;
+  inKillzone: boolean;
+  signalTime: number;
+  entryPrice: number | null;
+  entryZoneLow: number | null;
+  entryZoneHigh: number | null;
+  stopLoss: number | null;
+  tp1: number | null;
+  tp2: number | null;
+  tp3: number | null;
+  riskRewardRatio: number | null;
+  positionUnits: number | null;
+  riskAmountUsd: number | null;
+  strategies: StrategyOutput[];
+  gates: SignalGateCheck[];
+  priceSource: string;
+}
+
+export type TradeState =
+  | 'WAITING'
+  | 'ANALYZING'
+  | 'ENTRY_PENDING'
+  | 'ACTIVE_TRADE'
+  | 'TP1_HIT'
+  | 'TP2_HIT'
+  | 'TP3_HIT'
+  | 'SL_HIT'
+  | 'CLOSED';
+
+export interface TradeMilestoneEvent {
+  id: string;
+  tradeId: string;
+  symbol: AssetSymbol;
+  eventType:
+    | 'ENTRY_CONFIRMED'
+    | 'TP1_HIT'
+    | 'TP2_HIT'
+    | 'TP3_HIT'
+    | 'SL_HIT'
+    | 'CLOSED'
+    | 'DATA_DISCONNECTED';
+  price: number;
+  realizedPnlUsd: number;
+  timestamp: number;
+  note: string;
+}
+
+export interface PaperTrade {
+  id: string;
+  symbol: AssetSymbol;
+  side: 'BUY' | 'SELL';
+  state: TradeState;
+  timeframe: Timeframe;
+  entryPrice: number;
+  entryZoneLow: number;
+  entryZoneHigh: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number;
+  tp3: number;
+  riskRewardPlanned: number;
+  confluenceScore: number;
+  marketStructure: MarketStructureRegime;
+  activeSession: TradingSessionName;
+  positionUnits: number;
+  remainingUnits: number;
+  riskAmountUsd: number;
+  tp1HitAt: number | null;
+  tp1FillPrice: number | null;
+  tp2HitAt: number | null;
+  tp2FillPrice: number | null;
+  tp3HitAt: number | null;
+  tp3FillPrice: number | null;
+  slHitAt: number | null;
+  slFillPrice: number | null;
+  exitPrice: number | null;
+  exitReason: 'TP3_HIT' | 'SL_HIT' | null;
+  realizedPnlUsd: number;
+  unrealizedPnlUsd: number;
+  rMultiple: number;
+  openedAt: number;
+  closedAt: number | null;
+  priceSource: string;
+  signalTime: number;
+  strategySnapshot: Array<{ id: StrategyId; name: string; direction: Direction; confirmed: boolean; weight: number }>;
+}
+
+export interface NotificationItem {
+  dedupKey: string;
+  symbol: AssetSymbol;
+  eventType: TradeMilestoneEvent['eventType'];
+  title: string;
+  message: string;
+  voiceText: string;
+  timestamp: number;
+  tradeId: string | null;
+}
+
+export interface SystemLogItem {
+  id: number;
+  level: 'INFO' | 'WARN' | 'ERROR' | 'SIGNAL' | 'TRADE';
+  symbol: AssetSymbol | 'SYSTEM';
+  module: string;
+  message: string;
+  timestamp: number;
+}
+
+export interface StrategyPerformanceRow {
+  strategyId: StrategyId;
+  strategyName: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  netPnlUsd: number;
+  avgR: number;
+}
+
+export interface SessionPerformanceRow {
+  session: TradingSessionName;
+  trades: number;
+  wins: number;
+  winRatePct: number;
+  netPnlUsd: number;
+  avgR: number;
+}
+
+export interface PaperAnalytics {
+  mode: 'LIVE_PAPER_TRADING';
+  initialBalanceUsd: number;
+  balanceUsd: number;
+  equityUsd: number;
+  totalRealizedPnlUsd: number;
+  totalUnrealizedPnlUsd: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  profitFactor: number;
+  maxDrawdownUsd: number;
+  maxDrawdownPct: number;
+  averageRiskReward: number;
+  averageRMultiple: number;
+  byStrategy: StrategyPerformanceRow[];
+  bySession: SessionPerformanceRow[];
+}
+
+export interface BacktestStrategyMetrics {
+  strategyId: StrategyId;
+  strategyName: string;
+  trades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  profitFactor: number;
+  maxDrawdownPct: number;
+  avgRMultiple: number;
+  netReturnPct: number;
+  tradesPerDay: number;
+}
+
+export interface BacktestReport {
+  id: string;
+  mode: 'HISTORICAL_BACKTEST_SIMULATED';
+  symbol: AssetSymbol;
+  timeframe: Timeframe;
+  lookaheadFree: true;
+  closedCandleOnly: true;
+  assumedSpread: number;
+  assumedSlippage: number;
+  candlesTested: number;
+  startTime: number;
+  endTime: number;
+  totalTrades: number;
+  wins: number;
+  losses: number;
+  winRatePct: number;
+  profitFactor: number;
+  maxDrawdownUsd: number;
+  maxDrawdownPct: number;
+  averageRMultiple: number;
+  tradesPerDay: number;
+  netPnlUsd: number;
+  strategyBreakdown: BacktestStrategyMetrics[];
+  sampleTrades: Array<{
+    side: 'BUY' | 'SELL';
+    entryTime: number;
+    exitTime: number;
+    entryPrice: number;
+    exitPrice: number;
+    stopLoss: number;
+    tp1: number;
+    tp2: number;
+    tp3: number;
+    exitReason: 'TP3_HIT' | 'SL_HIT' | 'END_OF_SAMPLE';
+    tp1Hit: boolean;
+    tp2Hit: boolean;
+    pnlUsd: number;
+    rMultiple: number;
+  }>;
+  createdAt: number;
+}
+
+export interface AssetSnapshot {
+  symbol: AssetSymbol;
+  quote: LiveQuote | null;
+  providerStatus: ProviderStatus;
+  signal: ConfluenceSignal;
+  activeTrade: PaperTrade | null;
+  tradeState: TradeState;
+}
+
+export interface TerminalBootstrapState {
+  assets: Record<AssetSymbol, AssetSnapshot>;
+  analytics: PaperAnalytics;
+  tradeHistory: PaperTrade[];
+  notifications: NotificationItem[];
+  logs: SystemLogItem[];
+  latestBacktests: Partial<Record<AssetSymbol, BacktestReport>>;
+}

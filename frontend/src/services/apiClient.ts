@@ -1,0 +1,82 @@
+import type {
+  AssetSymbol,
+  BacktestReport,
+  Candle,
+  ConfluenceSignal,
+  PaperAnalytics,
+  PaperTrade,
+  ProviderStatus,
+  SystemLogItem,
+  TerminalBootstrapState,
+  Timeframe,
+  TradeMilestoneEvent,
+} from '../../../shared/types';
+
+export async function fetchBootstrap(): Promise<TerminalBootstrapState> {
+  const res = await fetch('/api/bootstrap');
+  if (!res.ok) throw new Error(`Bootstrap HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchCandles(
+  symbol: AssetSymbol,
+  timeframe: Timeframe,
+  limit = 400
+): Promise<{ candles: Candle[]; providerStatus: ProviderStatus }> {
+  const res = await fetch(`/api/candles?symbol=${symbol}&timeframe=${timeframe}&limit=${limit}`);
+  if (!res.ok) throw new Error(`Candles HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchAnalysis(
+  symbol: AssetSymbol,
+  timeframe: Timeframe
+): Promise<{ signal: ConfluenceSignal; activeTrade: PaperTrade | null }> {
+  const res = await fetch(`/api/analysis?symbol=${symbol}&timeframe=${timeframe}`);
+  if (!res.ok) throw new Error(`Analysis HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function setSignalTimeframe(symbol: AssetSymbol, timeframe: Timeframe): Promise<{ signal: ConfluenceSignal }> {
+  const res = await fetch('/api/signal/timeframe', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbol, timeframe }),
+  });
+  if (!res.ok) throw new Error(`Set timeframe HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function runBacktest(symbol: AssetSymbol, timeframe: Timeframe): Promise<BacktestReport> {
+  const res = await fetch('/api/backtest/run', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ symbol, timeframe }),
+  });
+  if (!res.ok) throw new Error(`Backtest HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function resetPaperAccount(): Promise<TerminalBootstrapState> {
+  const res = await fetch('/api/paper/reset', { method: 'POST' });
+  if (!res.ok) throw new Error(`Reset HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchTradeHistory(): Promise<{ trades: PaperTrade[]; analytics: PaperAnalytics }> {
+  const res = await fetch('/api/trades/history');
+  if (!res.ok) throw new Error(`History HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchTradeEvents(tradeId: string): Promise<{ events: TradeMilestoneEvent[] }> {
+  const res = await fetch(`/api/trades/${encodeURIComponent(tradeId)}/events`);
+  if (!res.ok) throw new Error(`Events HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchLogs(): Promise<{ logs: SystemLogItem[] }> {
+  const res = await fetch('/api/logs');
+  if (!res.ok) throw new Error(`Logs HTTP ${res.status}`);
+  return res.json();
+}

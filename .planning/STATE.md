@@ -1,12 +1,12 @@
 ---
 gsd_state_version: '1.0'
-status: active
+status: complete
 progress:
   total_phases: 5
-  completed_phases: 0
+  completed_phases: 5
   total_plans: 5
-  completed_plans: 0
-  percent: 0
+  completed_plans: 5
+  percent: 100
 ---
 
 # Project State
@@ -16,34 +16,35 @@ progress:
 See: .planning/PROJECT.md (updated 2026-12-03)
 
 **Core value:** Strict single-active-trade discipline per instrument (`XAUUSD`, `BTCUSD`), transparent 8-strategy closed-candle confluence, unified chart/execution pricing, and persistent state across restarts.
-**Current focus:** Phase 1 — Foundation, Persistence & Live Market Data Architecture
+**Current focus:** Complete — all 5 phases built and verified
 
 ## Current Position
 
-Phase: 1 of 5 (Foundation, Persistence & Live Market Data Architecture)
+Phase: 5 of 5 (Acceptance Test Suite & Live Browser Visual Polish)
 Plan: 1 of 1 in current phase
-Status: In progress
-Last activity: 2026-12-03 — Initialized Git, .gitignore, and GSD planning docs
+Status: Complete
+Last activity: 2026-12-03 — Verified full build, 6/6 acceptance test suites, live XAUUSD/BTCUSD streaming, and multi-viewport Playwright audit
 
-Progress: [░░░░░░░░░░] 0%
+Progress: [██████████] 100%
 
 ## Accumulated Context
 
 ### Decisions
 
-- Use Node.js 26 built-in `node:sqlite` for persistent WAL SQLite storage (no native compilation issues on Windows).
-- Zero-config live feeds: Swissquote BBO + CNBC `XAU=` Spot Gold + GoldBroker/Gold-API for `XAUUSD`; Coinbase Exchange `BTC-USD` WS/REST + Binance/Kraken fallback for `BTCUSD`; optional `.env` provider keys (`TWELVEDATA_API_KEY`, `FINNHUB_API_KEY`, `OANDA_API_KEY`) strictly backend-only.
+- Used Node.js 26 `node:sqlite` with WAL mode and partial unique index `idx_one_active_trade_per_symbol` on `trades(symbol) WHERE closed_at IS NULL` for unbreakable DB-level single-active-trade enforcement.
+- Integrated Swissquote Spot BBO + CNBC `XAU=` Spot Gold + GoldBroker/Gold-API for XAUUSD and Coinbase Exchange `BTC-USD` WS/REST + Binance/Kraken fallbacks for BTCUSD, plus optional backend `.env` provider keys.
+- Added gap/near-SL position sizing guard in both `backtester.ts` and `paperTradeEngine.ts` plus timeframe-transition race guard in `CandlestickChartPanel.tsx`.
 
 ### Pending Todos
 
-- Scaffold monorepo (`package.json`, `backend/`, `frontend/`) and verify dependencies install cleanly.
+None.
 
 ### Blockers/Concerns
 
-None yet.
+None.
 
 ## Session Continuity
 
-Last session: 2026-12-03 10:40
-Stopped at: Planning artifacts created; starting Phase 1 implementation
+Last session: 2026-12-03 11:20
+Stopped at: All phases shipped and verified
 Resume file: None

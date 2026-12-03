@@ -1,0 +1,140 @@
+import { Clock, Crosshair, ShieldAlert, TrendingDown, TrendingUp } from 'lucide-react';
+import type { ConfluenceSignal, Timeframe } from '../../../shared/types';
+import { formatPrice, formatSessionLabel, formatUtcTime } from '../utils/format';
+
+interface SignalPanelProps {
+  signal: ConfluenceSignal;
+  onSelectEngineTimeframe: (tf: Timeframe) => void;
+}
+
+const ENGINE_TFS: Timeframe[] = ['5m', '15m', '30m', '1h'];
+
+export function SignalPanel({ signal, onSelectEngineTimeframe }: SignalPanelProps) {
+  const isActionable = signal.action === 'BUY' || signal.action === 'SELL';
+
+  const badgeClass =
+    signal.action === 'BUY'
+      ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+      : signal.action === 'SELL'
+        ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+        : signal.statusLabel.includes('DISCONNECTED') || signal.statusLabel.includes('DELAYED')
+          ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+          : 'border-[#d4a84f]/40 bg-[#d4a84f]/10 text-[#f0cf88]';
+
+  return (
+    <section aria-label="Main Signal Panel" className="border border-[#1c283d] bg-[#0b111d]">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#1c283d] px-4 py-3">
+        <div className="flex items-center gap-2">
+          <Crosshair className="h-4 w-4 text-[#d4a84f]" />
+          <h2 className="text-xs font-semibold tracking-wider text-slate-100 uppercase">
+            Signal Terminal
+          </h2>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <span className="mr-1 text-[10px] text-slate-400 uppercase">Engine TF:</span>
+          {ENGINE_TFS.map((tf) => (
+            <button
+              key={tf}
+              type="button"
+              onClick={() => onSelectEngineTimeframe(tf)}
+              className={`px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
+                signal.timeframe === tf
+                  ? 'bg-[#d4a84f] text-[#060910]'
+                  : 'border border-[#1c283d] text-slate-400 hover:text-white'
+              }`}
+            >
+              {tf}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="space-y-3 p-4">
+        {/* Status Banner */}
+        <div className={`flex items-center justify-between border px-3 py-2.5 ${badgeClass}`}>
+          <div>
+            <span className="block text-[10px] uppercase tracking-wider opacity-80">
+              ASSET: {signal.symbol}
+            </span>
+            <span className="mt-0.5 flex items-center gap-1.5 text-sm font-bold tracking-wide">
+              {signal.action === 'BUY' && <TrendingUp className="h-4 w-4" />}
+              {signal.action === 'SELL' && <TrendingDown className="h-4 w-4" />}
+              {!isActionable && <ShieldAlert className="h-4 w-4" />}
+              SIGNAL: {signal.action}
+            </span>
+          </div>
+          <div className="text-right">
+            <span className="block text-[10px] uppercase opacity-80">Validation Status</span>
+            <span className="text-xs font-semibold">{signal.statusLabel}</span>
+          </div>
+        </div>
+
+        {/* Exact Authoritative Signal Fields */}
+        <div className="divide-y divide-[#182336] border border-[#1c283d] bg-[#080d17] text-xs">
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">ENTRY PRICE</span>
+            <span className="font-mono-num font-semibold text-[#e9c273]">
+              {isActionable && signal.entryPrice !== null ? formatPrice(signal.entryPrice, signal.symbol) : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">STOP LOSS</span>
+            <span className="font-mono-num font-semibold text-rose-400">
+              {isActionable && signal.stopLoss !== null ? formatPrice(signal.stopLoss, signal.symbol) : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">TP1 (40% Scale)</span>
+            <span className="font-mono-num font-semibold text-emerald-400">
+              {isActionable && signal.tp1 !== null ? formatPrice(signal.tp1, signal.symbol) : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">TP2 (35% Scale)</span>
+            <span className="font-mono-num font-semibold text-emerald-400">
+              {isActionable && signal.tp2 !== null ? formatPrice(signal.tp2, signal.symbol) : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">TP3 (25% Runner)</span>
+            <span className="font-mono-num font-semibold text-emerald-300">
+              {isActionable && signal.tp3 !== null ? formatPrice(signal.tp3, signal.symbol) : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">RISK-REWARD</span>
+            <span className="font-mono-num font-semibold text-slate-100">
+              {isActionable && signal.riskRewardRatio !== null ? `1 : ${signal.riskRewardRatio.toFixed(2)}` : '—'}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">CONFLUENCE SCORE</span>
+            <span className="font-mono-num font-semibold text-slate-100">{signal.confluenceScore} / 100</span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">TIMEFRAME</span>
+            <span className="font-mono-num font-semibold uppercase text-slate-200">{signal.timeframe}</span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">MARKET STRUCTURE</span>
+            <span className="font-medium text-slate-200">{signal.marketStructure.replace(/_/g, ' ')}</span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="text-slate-400">ACTIVE SESSION</span>
+            <span className="font-medium text-slate-200">
+              {formatSessionLabel(signal.activeSession)}
+              {signal.inKillzone ? ' (KZ)' : ''}
+            </span>
+          </div>
+          <div className="flex items-center justify-between px-3 py-2">
+            <span className="flex items-center gap-1 text-slate-400">
+              <Clock className="h-3 w-3" /> SIGNAL TIME
+            </span>
+            <span className="font-mono-num text-[11px] text-slate-300">{formatUtcTime(signal.signalTime)}</span>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

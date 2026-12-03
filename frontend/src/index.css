@@ -1,0 +1,58 @@
+@import "tailwindcss";
+
+:root {
+  --bg-canvas: #060910;
+  --bg-surface: #0b111d;
+  --bg-elevated: #101829;
+  --border-subtle: #1c283d;
+  --border-strong: #283854;
+  --text-primary: #eef2f8;
+  --text-muted: #8a9bb5;
+  --accent-gold: #d4a84f;
+  --accent-gold-dim: rgba(212, 168, 79, 0.14);
+  --bull: #10b981;
+  --bull-dim: rgba(16, 185, 129, 0.14);
+  --bear: #ef4444;
+  --bear-dim: rgba(239, 68, 68, 0.14);
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+  overflow-x: hidden;
+}
+
+.font-mono-num {
+  font-family: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+/* Custom hairline scrollbars suited to an institutional order desk */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #070b14;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1f2c43;
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #334669;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

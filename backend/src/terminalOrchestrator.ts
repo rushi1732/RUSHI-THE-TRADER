@@ -1,0 +1,344 @@
+import {
+  SUPPORTED_ASSETS,
+  SUPPORTED_TIMEFRAMES,
+  type AssetSnapshot,
+  type AssetSymbol,
+  type BacktestReport,
+  type Candle,
+  type ConfluenceSignal,
+  type LiveQuote,
+  type NotificationItem,
+  type PaperTrade,
+  type ProviderStatus,
+  type SystemLogItem,
+  type TerminalBootstrapState,
+  type Timeframe,
+} from '../../shared/types.js';
+import { runWalkForwardBacktest } from './backtest/backtester.js';
+import { config } from './config/env.js';
+import type { TerminalDatabase } from './db/database.js';
+import { evaluateConfluence } from './engine/confluenceEngine.js';
+import { MarketDataService, hasEnoughBarsForAnalysis } from './market-data/marketDataService.js';
+import { NotificationService } from './notifications/notificationService.js';
+import { PaperTradeEngine } from './trading/paperTradeEngine.js';
+
+export interface BroadcastSink {
+  broadcast: (event: string, data: unknown) => void;
+}
+
+export class TerminalOrchestrator {
+  public readonly notifications: NotificationService;
+  public readonly marketData: MarketDataService;
+  public readonly paperEngine: PaperTradeEngine;
+
+  private readonly latestSignals: Record<AssetSymbol, ConfluenceSignal>;
+  private readonly backtestValidated: Record<AssetSymbol, boolean> = {
+    XAUUSD: false,
+    BTCUSD: false,
+  };
+  private readonly engineTimeframe: Record<AssetSymbol, Timeframe> = {
+    XAUUSD: '15m',
+    BTCUSD: '15m',
+  };
+  private sink: BroadcastSink = { broadcast: () => {} };
+  private evalTimer: NodeJS.Timeout | null = null;
+
+  constructor(public readonly db: TerminalDatabase) {
+    this.notifications = new NotificationService(db);
+
+    this.paperEngine = new PaperTradeEngine(db, this.notifications, {
+      onTradeUpdated: (trade, event) => {
+        this.sink.broadcast('trade:updated', { trade, event });
+        this.sink.broadcast('analytics:updated', this.paperEngine.computePaperAnalytics());
+      },
+      onTradeClosed: (trade, event) => {
+        this.sink.broadcast('trade:closed', {
+          trade,
+          event,
+          history: this.db.getTradeHistory(100),
+          analytics: this.paperEngine.computePaperAnalytics(),
+        });
+        // Immediately re-evaluate after confirmed trade closure so state transitions back to WAITING/ANALYZING
+        this.evaluateSymbol(trade.symbol, true);
+      },
+    });
+
+    this.notifications.subscribe((item: NotificationItem) => {
+      this.sink.broadcast('notification:new', item);
+    });
+
+    this.marketData = new MarketDataService(db, this.notifications, {
+      onTick: (quote, updatedCandles, status) => this.handleTick(quote, updatedCandles, status),
+      onCandleClosed: (symbol, closedCandles) => this.handleCandleClosed(symbol, closedCandles),
+      onHealthChange: (symbol, status) => {
+        this.sink.broadcast('provider:status', status);
+        // Re-evaluate signal immediately if feed drops or recovers so WAITING/DISCONNECTED updates fast
+        this.evaluateSymbol(symbol, false);
+      },
+    });
+
+    this.latestSignals = {
+      XAUUSD: this.buildInitialWaitingSignal('XAUUSD'),
+      BTCUSD: this.buildInitialWaitingSignal('BTCUSD'),
+    };
+  }
+
+  setBroadcaster(sink: BroadcastSink): void {
+    this.sink = sink;
+  }
+
+  async start(): Promise<void> {
+    this.db.insertLog('INFO', 'SYSTEM', 'Orchestrator', 'Starting Institutional Gold & Bitcoin Terminal...');
+    await this.marketData.start();
+
+    // Requirement #12: Run historical backtesting validation BEFORE enabling live paper signals
+    for (const symbol of SUPPORTED_ASSETS) {
+      const candles15m = this.marketData.getClosedCandles(symbol, '15m', 450);
+      const report = runWalkForwardBacktest(symbol, '15m', candles15m, config.paperInitialBalanceUsd);
+      this.db.saveBacktest(report);
+      this.backtestValidated[symbol] = true;
+      this.db.insertLog(
+        'INFO',
+        symbol,
+        'Backtester',
+        `Startup validation backtest complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper signal engine armed`
+      );
+      this.evaluateSymbol(symbol, true);
+    }
+
+    // Periodic 15s safety re-evaluation in case bar close transitions occurred cleanly
+    this.evalTimer = setInterval(() => {
+      for (const sym of SUPPORTED_ASSETS) {
+        this.evaluateSymbol(sym, false);
+      }
+    }, 15_000);
+  }
+
+  stop(): void {
+    if (this.evalTimer) clearInterval(this.evalTimer);
+    this.marketData.stop();
+  }
+
+  getEngineTimeframe(symbol: AssetSymbol): Timeframe {
+    return this.engineTimeframe[symbol];
+  }
+
+  setEngineTimeframe(symbol: AssetSymbol, tf: Timeframe): ConfluenceSignal {
+    this.engineTimeframe[symbol] = tf;
+    this.db.insertLog('INFO', symbol, 'Orchestrator', `Signal execution timeframe set to ${tf}`);
+    return this.evaluateSymbol(symbol, false);
+  }
+
+  private buildInitialWaitingSignal(symbol: AssetSymbol): ConfluenceSignal {
+    return {
+      symbol,
+      action: 'WAITING',
+      statusLabel: 'WAITING FOR VALID ENTRY ZONE',
+      confluenceScore: 0,
+      scoreDisclaimer:
+        'Confluence score (0-100) measures multi-strategy alignment intensity only — it does NOT represent win probability.',
+      direction: 'NEUTRAL',
+      timeframe: '15m',
+      htfBias: 'NEUTRAL',
+      mtfSetup: 'NEUTRAL',
+      ltfTrigger: 'NEUTRAL',
+      marketStructure: 'CONSOLIDATION',
+      activeSession: 'OFF_SESSION',
+      inKillzone: false,
+      signalTime: Date.now(),
+      entryPrice: null,
+      entryZoneLow: null,
+      entryZoneHigh: null,
+      stopLoss: null,
+      tp1: null,
+      tp2: null,
+      tp3: null,
+      riskRewardRatio: null,
+      positionUnits: null,
+      riskAmountUsd: null,
+      strategies: [],
+      gates: [],
+      priceSource: 'Initializing...',
+    };
+  }
+
+  private handleTick(quote: LiveQuote, updatedCandles: Candle[], status: ProviderStatus): void {
+    // 1. Update active trade mark-to-market & milestone checks using unified quote price
+    const active = this.paperEngine.getActiveTrade(quote.symbol);
+    if (active) {
+      const execPrice = active.side === 'BUY' ? quote.ask || quote.mid : quote.bid || quote.mid;
+      this.paperEngine.processMarketUpdate(quote.symbol, {
+        open: execPrice,
+        high: execPrice,
+        low: execPrice,
+        close: execPrice,
+        timestamp: quote.timestamp,
+      });
+    }
+
+    this.sink.broadcast('market:tick', {
+      quote,
+      candles: updatedCandles,
+      providerStatus: status,
+      activeTrade: this.paperEngine.getActiveTrade(quote.symbol),
+      tradeState: this.paperEngine.getTradeState(quote.symbol),
+    });
+  }
+
+  private handleCandleClosed(symbol: AssetSymbol, closedCandles: Candle[]): void {
+    // Also evaluate active trade against closed bar high/low conservatively (in case a fast wick occurred between poll ticks)
+    const tf = this.engineTimeframe[symbol];
+    const bar1m = closedCandles.find((c) => c.timeframe === '1m');
+    if (bar1m && this.paperEngine.getActiveTrade(symbol)) {
+      this.paperEngine.processMarketUpdate(symbol, {
+        open: bar1m.open,
+        high: bar1m.high,
+        low: bar1m.low,
+        close: bar1m.close,
+        timestamp: bar1m.time + 60_000,
+      });
+    }
+
+    if (closedCandles.some((c) => c.timeframe === tf || c.timeframe === '5m' || c.timeframe === '1m')) {
+      this.evaluateSymbol(symbol, true);
+    }
+  }
+
+  evaluateSymbol(symbol: AssetSymbol, allowNewEntry: boolean): ConfluenceSignal {
+    const providerStatus = this.marketData.getProviderStatus(symbol);
+    const quote = this.marketData.getLatestQuote(symbol);
+    const primaryTf = this.engineTimeframe[symbol];
+
+    const closedByTf = {} as Record<Timeframe, Candle[]>;
+    for (const tf of SUPPORTED_TIMEFRAMES) {
+      closedByTf[tf] = this.marketData.getClosedCandles(symbol, tf, 350);
+    }
+
+    if (!hasEnoughBarsForAnalysis(closedByTf)) {
+      const waiting = this.buildInitialWaitingSignal(symbol);
+      waiting.timeframe = primaryTf;
+      waiting.priceSource = providerStatus.primarySource;
+      waiting.statusLabel = providerStatus.entryAllowed
+        ? 'WAITING FOR VALID ENTRY ZONE'
+        : providerStatus.health === 'DELAYED'
+          ? 'DATA DELAYED'
+          : 'DATA DISCONNECTED';
+      this.latestSignals[symbol] = waiting;
+      return waiting;
+    }
+
+    const account = this.db.getAccountState();
+    const signal = evaluateConfluence({
+      symbol,
+      closedCandlesByTf: closedByTf,
+      primaryTimeframe: primaryTf,
+      providerStatus,
+      accountBalanceUsd: account.balanceUsd,
+      spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
+      lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
+    });
+
+    this.latestSignals[symbol] = signal;
+    this.sink.broadcast('signal:updated', {
+      symbol,
+      signal,
+      tradeState: this.paperEngine.getTradeState(symbol),
+    });
+
+    // Gate: Backtest validated + Data LIVE + No active trade + Valid confirmed signal
+    const active = this.paperEngine.getActiveTrade(symbol);
+    if (!active) {
+      this.paperEngine.setAnalyzingState(
+        symbol,
+        signal.direction === 'NEUTRAL' ? 'WAITING' : 'ANALYZING'
+      );
+      if (
+        allowNewEntry &&
+        this.backtestValidated[symbol] &&
+        providerStatus.entryAllowed &&
+        signal.action !== 'WAITING' &&
+        quote
+      ) {
+        const execPrice = signal.action === 'BUY' ? quote.ask || quote.mid : quote.bid || quote.mid;
+        this.paperEngine.tryOpenTradeFromSignal(symbol, signal, execPrice);
+      }
+    }
+
+    return signal;
+  }
+
+  analyzeForView(symbol: AssetSymbol, timeframe: Timeframe): ConfluenceSignal {
+    const providerStatus = this.marketData.getProviderStatus(symbol);
+    const quote = this.marketData.getLatestQuote(symbol);
+    const closedByTf = {} as Record<Timeframe, Candle[]>;
+    for (const tf of SUPPORTED_TIMEFRAMES) {
+      closedByTf[tf] = this.marketData.getClosedCandles(symbol, tf, 350);
+    }
+    if (!hasEnoughBarsForAnalysis(closedByTf)) {
+      return this.latestSignals[symbol];
+    }
+    const account = this.db.getAccountState();
+    return evaluateConfluence({
+      symbol,
+      closedCandlesByTf: closedByTf,
+      primaryTimeframe: timeframe,
+      providerStatus,
+      accountBalanceUsd: account.balanceUsd,
+      spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
+      lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
+    });
+  }
+
+  runManualBacktest(symbol: AssetSymbol, timeframe: Timeframe): BacktestReport {
+    const candles = this.marketData.getClosedCandles(symbol, timeframe, 600);
+    const report = runWalkForwardBacktest(symbol, timeframe, candles, config.paperInitialBalanceUsd);
+    this.db.saveBacktest(report);
+    this.db.insertLog(
+      'INFO',
+      symbol,
+      'Backtester',
+      `Manual ${timeframe} backtest completed: ${report.totalTrades} trades, WR ${report.winRatePct}%, PF ${report.profitFactor}`
+    );
+    this.sink.broadcast('backtest:completed', report);
+    return report;
+  }
+
+  getAssetSnapshot(symbol: AssetSymbol): AssetSnapshot {
+    return {
+      symbol,
+      quote: this.marketData.getLatestQuote(symbol),
+      providerStatus: this.marketData.getProviderStatus(symbol),
+      signal: this.latestSignals[symbol],
+      activeTrade: this.paperEngine.getActiveTrade(symbol),
+      tradeState: this.paperEngine.getTradeState(symbol),
+    };
+  }
+
+  getBootstrapState(): TerminalBootstrapState {
+    const latestBacktests: Partial<Record<AssetSymbol, BacktestReport>> = {};
+    for (const sym of SUPPORTED_ASSETS) {
+      const bt = this.db.getLatestBacktest(sym);
+      if (bt) latestBacktests[sym] = bt;
+    }
+
+    return {
+      assets: {
+        XAUUSD: this.getAssetSnapshot('XAUUSD'),
+        BTCUSD: this.getAssetSnapshot('BTCUSD'),
+      },
+      analytics: this.paperEngine.computePaperAnalytics(),
+      tradeHistory: this.db.getTradeHistory(100),
+      notifications: this.db.getNotifications(40),
+      logs: this.db.getLogs(100),
+      latestBacktests,
+    };
+  }
+
+  getLogs(): SystemLogItem[] {
+    return this.db.getLogs(120);
+  }
+
+  getHistory(): PaperTrade[] {
+    return this.db.getTradeHistory(100);
+  }
+}
