@@ -3,6 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "backend",
+    "frontend"
+  ],
   "description": "AI-Powered Institutional Gold (XAUUSD) & Bitcoin (BTCUSD) Multi-Strategy Analysis & Paper Trading Terminal",
   "scripts": {
     "dev": "node scripts/dev.mjs",

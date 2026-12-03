@@ -1,6 +1,6 @@
 import fs from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
 import type {
   AssetSymbol,
   BacktestReport,
@@ -12,21 +12,66 @@ import type {
   TradeMilestoneEvent,
 } from '../../../shared/types.js';
 
-export class TerminalDatabase {
-  private readonly db: DatabaseSync;
+interface SqliteStatementLike {
+  run: (...args: unknown[]) => { changes?: number | bigint; lastInsertRowid?: number | bigint };
+  get: (...args: unknown[]) => unknown;
+  all: (...args: unknown[]) => unknown[];
+}
 
-  constructor(dbPath: string, initialBalanceUsd: number) {
+interface SqliteDbLike {
+  exec: (sql: string) => void;
+  prepare: (sql: string) => SqliteStatementLike;
+  close: () => void;
+}
+
+const require = createRequire(import.meta.url);
+
+function tryOpenSqlite(dbPath: string): SqliteDbLike | null {
+  try {
+    const mod = require('node:sqlite') as { DatabaseSync: new (p: string) => SqliteDbLike };
     if (dbPath !== ':memory:') {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
     }
-    this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
-    this.db.exec('PRAGMA synchronous = NORMAL;');
-    this.db.exec('PRAGMA foreign_keys = ON;');
-    this.migrate(initialBalanceUsd);
+    return new mod.DatabaseSync(dbPath);
+  } catch {
+    return null;
+  }
+}
+
+class MemoryStore {
+  account: { initialBalanceUsd: number; balanceUsd: number; updatedAt: number };
+  candles = new Map<string, Map<number, Candle>>();
+  trades = new Map<string, PaperTrade>();
+  tradeEvents = new Map<string, TradeMilestoneEvent[]>();
+  notifications = new Map<string, NotificationItem>();
+  logs: SystemLogItem[] = [];
+  nextLogId = 1;
+  backtests = new Map<AssetSymbol, BacktestReport>();
+
+  constructor(initialBalanceUsd: number) {
+    this.account = { initialBalanceUsd, balanceUsd: initialBalanceUsd, updatedAt: Date.now() };
+  }
+}
+
+export class TerminalDatabase {
+  private readonly db: SqliteDbLike | null;
+  private readonly mem: MemoryStore | null;
+
+  constructor(dbPath: string, initialBalanceUsd: number) {
+    this.db = tryOpenSqlite(dbPath);
+    if (this.db) {
+      this.mem = null;
+      this.db.exec('PRAGMA journal_mode = WAL;');
+      this.db.exec('PRAGMA synchronous = NORMAL;');
+      this.db.exec('PRAGMA foreign_keys = ON;');
+      this.migrate(initialBalanceUsd);
+    } else {
+      this.mem = new MemoryStore(initialBalanceUsd);
+    }
   }
 
   private migrate(initialBalanceUsd: number): void {
+    if (!this.db) return;
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS account_state (
         id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -64,7 +109,6 @@ export class TerminalDatabase {
         json_payload TEXT NOT NULL
       );
 
-      -- Hard database guarantee: at most ONE active (unclosed) trade per instrument
       CREATE UNIQUE INDEX IF NOT EXISTS idx_one_active_trade_per_symbol
         ON trades(symbol) WHERE closed_at IS NULL;
 
@@ -123,11 +167,12 @@ export class TerminalDatabase {
   }
 
   close(): void {
-    this.db.close();
+    this.db?.close();
   }
 
   getAccountState(): { initialBalanceUsd: number; balanceUsd: number; updatedAt: number } {
-    const row = this.db
+    if (this.mem) return { ...this.mem.account };
+    const row = this.db!
       .prepare('SELECT initial_balance_usd, balance_usd, updated_at FROM account_state WHERE id = 1')
       .get() as { initial_balance_usd: number; balance_usd: number; updated_at: number };
     return {
@@ -138,30 +183,54 @@ export class TerminalDatabase {
   }
 
   updateAccountBalance(balanceUsd: number): void {
-    this.db
+    if (this.mem) {
+      this.mem.account.balanceUsd = balanceUsd;
+      this.mem.account.updatedAt = Date.now();
+      return;
+    }
+    this.db!
       .prepare('UPDATE account_state SET balance_usd = ?, updated_at = ? WHERE id = 1')
       .run(balanceUsd, Date.now());
   }
 
   resetPaperAccount(initialBalanceUsd: number): void {
-    this.db.exec('BEGIN IMMEDIATE;');
+    if (this.mem) {
+      this.mem.tradeEvents.clear();
+      this.mem.trades.clear();
+      this.mem.notifications.clear();
+      this.mem.account = { initialBalanceUsd, balanceUsd: initialBalanceUsd, updatedAt: Date.now() };
+      return;
+    }
+    this.db!.exec('BEGIN IMMEDIATE;');
     try {
-      this.db.prepare('DELETE FROM trade_events').run();
-      this.db.prepare('DELETE FROM trades').run();
-      this.db.prepare('DELETE FROM notifications_dedup').run();
-      this.db
+      this.db!.prepare('DELETE FROM trade_events').run();
+      this.db!.prepare('DELETE FROM trades').run();
+      this.db!.prepare('DELETE FROM notifications_dedup').run();
+      this.db!
         .prepare('UPDATE account_state SET initial_balance_usd = ?, balance_usd = ?, updated_at = ? WHERE id = 1')
         .run(initialBalanceUsd, initialBalanceUsd, Date.now());
-      this.db.exec('COMMIT;');
+      this.db!.exec('COMMIT;');
     } catch (err) {
-      this.db.exec('ROLLBACK;');
+      this.db!.exec('ROLLBACK;');
       throw err;
     }
   }
 
   upsertCandles(candles: Candle[]): void {
     if (candles.length === 0) return;
-    const stmt = this.db.prepare(`
+    if (this.mem) {
+      for (const c of candles) {
+        const k = `${c.symbol}:${c.timeframe}`;
+        let map = this.mem.candles.get(k);
+        if (!map) {
+          map = new Map();
+          this.mem.candles.set(k, map);
+        }
+        map.set(c.time, { ...c });
+      }
+      return;
+    }
+    const stmt = this.db!.prepare(`
       INSERT INTO candles (symbol, timeframe, time, open, high, low, close, volume, is_closed, source)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(symbol, timeframe, time) DO UPDATE SET
@@ -173,7 +242,7 @@ export class TerminalDatabase {
         is_closed = excluded.is_closed,
         source = excluded.source
     `);
-    this.db.exec('BEGIN IMMEDIATE;');
+    this.db!.exec('BEGIN IMMEDIATE;');
     try {
       for (const c of candles) {
         stmt.run(
@@ -189,15 +258,21 @@ export class TerminalDatabase {
           c.source
         );
       }
-      this.db.exec('COMMIT;');
+      this.db!.exec('COMMIT;');
     } catch (err) {
-      this.db.exec('ROLLBACK;');
+      this.db!.exec('ROLLBACK;');
       throw err;
     }
   }
 
   getCandles(symbol: AssetSymbol, timeframe: Timeframe, limit = 500): Candle[] {
-    const rows = this.db
+    if (this.mem) {
+      const map = this.mem.candles.get(`${symbol}:${timeframe}`);
+      if (!map) return [];
+      const sorted = Array.from(map.values()).sort((a, b) => a.time - b.time);
+      return sorted.slice(-limit);
+    }
+    const rows = this.db!
       .prepare(
         `SELECT symbol, timeframe, time, open, high, low, close, volume, is_closed, source
          FROM candles
@@ -235,14 +310,27 @@ export class TerminalDatabase {
   }
 
   getActiveTrade(symbol: AssetSymbol): PaperTrade | null {
-    const row = this.db
+    if (this.mem) {
+      for (const t of this.mem.trades.values()) {
+        if (t.symbol === symbol && t.closedAt === null) return { ...t };
+      }
+      return null;
+    }
+    const row = this.db!
       .prepare('SELECT json_payload FROM trades WHERE symbol = ? AND closed_at IS NULL LIMIT 1')
       .get(symbol) as { json_payload: string } | undefined;
     return row ? (JSON.parse(row.json_payload) as PaperTrade) : null;
   }
 
   insertTrade(trade: PaperTrade): void {
-    this.db
+    if (this.mem) {
+      if (this.getActiveTrade(trade.symbol)) {
+        throw new Error(`Active trade already exists for ${trade.symbol}`);
+      }
+      this.mem.trades.set(trade.id, { ...trade });
+      return;
+    }
+    this.db!
       .prepare(
         `INSERT INTO trades (id, symbol, side, state, timeframe, opened_at, closed_at, realized_pnl_usd, json_payload)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
@@ -261,7 +349,11 @@ export class TerminalDatabase {
   }
 
   updateTrade(trade: PaperTrade): void {
-    this.db
+    if (this.mem) {
+      this.mem.trades.set(trade.id, { ...trade });
+      return;
+    }
+    this.db!
       .prepare(
         `UPDATE trades
          SET state = ?, closed_at = ?, realized_pnl_usd = ?, json_payload = ?
@@ -271,21 +363,40 @@ export class TerminalDatabase {
   }
 
   getTradeHistory(limit = 100): PaperTrade[] {
-    const rows = this.db
+    if (this.mem) {
+      return Array.from(this.mem.trades.values())
+        .filter((t) => t.closedAt !== null)
+        .sort((a, b) => (b.closedAt ?? 0) - (a.closedAt ?? 0))
+        .slice(0, limit);
+    }
+    const rows = this.db!
       .prepare('SELECT json_payload FROM trades WHERE closed_at IS NOT NULL ORDER BY closed_at DESC LIMIT ?')
       .all(limit) as Array<{ json_payload: string }>;
     return rows.map((r) => JSON.parse(r.json_payload) as PaperTrade);
   }
 
   getAllTrades(limit = 500): PaperTrade[] {
-    const rows = this.db
+    if (this.mem) {
+      return Array.from(this.mem.trades.values())
+        .sort((a, b) => b.openedAt - a.openedAt)
+        .slice(0, limit);
+    }
+    const rows = this.db!
       .prepare('SELECT json_payload FROM trades ORDER BY opened_at DESC LIMIT ?')
       .all(limit) as Array<{ json_payload: string }>;
     return rows.map((r) => JSON.parse(r.json_payload) as PaperTrade);
   }
 
   insertTradeEvent(event: TradeMilestoneEvent): void {
-    this.db
+    if (this.mem) {
+      const list = this.mem.tradeEvents.get(event.tradeId) || [];
+      if (!list.some((e) => e.id === event.id)) {
+        list.push({ ...event });
+        this.mem.tradeEvents.set(event.tradeId, list);
+      }
+      return;
+    }
+    this.db!
       .prepare(
         `INSERT OR IGNORE INTO trade_events (id, trade_id, symbol, event_type, price, realized_pnl_usd, timestamp, note)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
@@ -303,7 +414,10 @@ export class TerminalDatabase {
   }
 
   getTradeEvents(tradeId: string): TradeMilestoneEvent[] {
-    return this.db
+    if (this.mem) {
+      return [...(this.mem.tradeEvents.get(tradeId) || [])].sort((a, b) => a.timestamp - b.timestamp);
+    }
+    return this.db!
       .prepare(
         `SELECT id, trade_id as tradeId, symbol, event_type as eventType, price, realized_pnl_usd as realizedPnlUsd, timestamp, note
          FROM trade_events WHERE trade_id = ? ORDER BY timestamp ASC`
@@ -312,7 +426,12 @@ export class TerminalDatabase {
   }
 
   recordNotificationIfNew(item: NotificationItem): boolean {
-    const res = this.db
+    if (this.mem) {
+      if (this.mem.notifications.has(item.dedupKey)) return false;
+      this.mem.notifications.set(item.dedupKey, { ...item });
+      return true;
+    }
+    const res = this.db!
       .prepare(
         `INSERT OR IGNORE INTO notifications_dedup
          (dedup_key, symbol, event_type, title, message, voice_text, trade_id, timestamp)
@@ -332,7 +451,12 @@ export class TerminalDatabase {
   }
 
   getNotifications(limit = 50): NotificationItem[] {
-    return this.db
+    if (this.mem) {
+      return Array.from(this.mem.notifications.values())
+        .sort((a, b) => b.timestamp - a.timestamp)
+        .slice(0, limit);
+    }
+    return this.db!
       .prepare(
         `SELECT dedup_key as dedupKey, symbol, event_type as eventType, title, message, voice_text as voiceText, trade_id as tradeId, timestamp
          FROM notifications_dedup ORDER BY timestamp DESC LIMIT ?`
@@ -347,7 +471,20 @@ export class TerminalDatabase {
     message: string,
     timestamp = Date.now()
   ): SystemLogItem {
-    const res = this.db
+    if (this.mem) {
+      const item: SystemLogItem = {
+        id: this.mem.nextLogId++,
+        level,
+        symbol,
+        module,
+        message,
+        timestamp,
+      };
+      this.mem.logs.unshift(item);
+      if (this.mem.logs.length > 300) this.mem.logs.length = 300;
+      return item;
+    }
+    const res = this.db!
       .prepare('INSERT INTO system_logs (level, symbol, module, message, timestamp) VALUES (?, ?, ?, ?, ?)')
       .run(level, symbol, module, message, timestamp);
     return {
@@ -361,13 +498,18 @@ export class TerminalDatabase {
   }
 
   getLogs(limit = 120): SystemLogItem[] {
-    return this.db
+    if (this.mem) return this.mem.logs.slice(0, limit);
+    return this.db!
       .prepare('SELECT id, level, symbol, module, message, timestamp FROM system_logs ORDER BY id DESC LIMIT ?')
       .all(limit) as unknown as SystemLogItem[];
   }
 
   saveBacktest(report: BacktestReport): void {
-    this.db
+    if (this.mem) {
+      this.mem.backtests.set(report.symbol, report);
+      return;
+    }
+    this.db!
       .prepare(
         `INSERT OR REPLACE INTO backtest_runs (id, symbol, timeframe, created_at, json_payload)
          VALUES (?, ?, ?, ?, ?)`
@@ -376,7 +518,8 @@ export class TerminalDatabase {
   }
 
   getLatestBacktest(symbol: AssetSymbol): BacktestReport | null {
-    const row = this.db
+    if (this.mem) return this.mem.backtests.get(symbol) || null;
+    const row = this.db!
       .prepare('SELECT json_payload FROM backtest_runs WHERE symbol = ? ORDER BY created_at DESC LIMIT 1')
       .get(symbol) as { json_payload: string } | undefined;
     return row ? (JSON.parse(row.json_payload) as BacktestReport) : null;

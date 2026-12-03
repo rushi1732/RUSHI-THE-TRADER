@@ -27,6 +27,7 @@ import { TradeHistoryTable } from './components/TradeHistoryTable';
 import { alertAudio } from './services/alertAudio';
 import {
   fetchBootstrap,
+  fetchCandles,
   fetchLogs,
   resetPaperAccount,
   runBacktest,
@@ -44,15 +45,28 @@ export function App() {
   });
   const [latestTickCandles, setLatestTickCandles] = useState<Record<string, Candle | null>>({});
   const [wsConnected, setWsConnected] = useState(false);
+  const [httpSyncLive, setHttpSyncLive] = useState(false);
   const [voiceEnabled, setVoiceEnabled] = useState(false);
   const [browserAlertsEnabled, setBrowserAlertsEnabled] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const wsRef = useRef<TerminalWsClient | null>(null);
+  const chartTimeframesRef = useRef(chartTimeframes);
+  chartTimeframesRef.current = chartTimeframes;
 
   const applyBootstrap = useCallback((boot: TerminalBootstrapState) => {
-    alertAudio.seedExisting(boot.notifications);
-    setState(boot);
+    setState((prev) => {
+      if (prev) {
+        const seen = new Set(prev.notifications.map((n) => n.dedupKey));
+        for (const n of boot.notifications) {
+          if (!seen.has(n.dedupKey)) alertAudio.dispatch(n);
+        }
+      } else {
+        alertAudio.seedExisting(boot.notifications);
+      }
+      return boot;
+    });
+    setHttpSyncLive(true);
     setLoadError(null);
   }, []);
 
@@ -229,6 +243,33 @@ export function App() {
     };
   }, [applyBootstrap]);
 
+  // Automatic REST Live Sync fallback when running on serverless hosts (e.g. Vercel without WebSocket)
+  useEffect(() => {
+    if (wsConnected) return;
+    const syncTimer = window.setInterval(async () => {
+      try {
+        const boot = await fetchBootstrap();
+        applyBootstrap(boot);
+        const tfs = chartTimeframesRef.current;
+        const [xauRes, btcRes] = await Promise.all([
+          fetchCandles('XAUUSD', tfs.XAUUSD, 5),
+          fetchCandles('BTCUSD', tfs.BTCUSD, 5),
+        ]);
+        const nextUpdates: Record<string, Candle | null> = {};
+        if (xauRes.candles.length > 0) {
+          nextUpdates[`XAUUSD:${tfs.XAUUSD}`] = xauRes.candles[xauRes.candles.length - 1];
+        }
+        if (btcRes.candles.length > 0) {
+          nextUpdates[`BTCUSD:${tfs.BTCUSD}`] = btcRes.candles[btcRes.candles.length - 1];
+        }
+        setLatestTickCandles((prev) => ({ ...prev, ...nextUpdates }));
+      } catch {
+        setHttpSyncLive(false);
+      }
+    }, 3500);
+    return () => window.clearInterval(syncTimer);
+  }, [wsConnected, applyBootstrap]);
+
   const handleToggleVoice = () => {
     const next = !voiceEnabled;
     setVoiceEnabled(next);
@@ -316,7 +357,7 @@ export function App() {
         onSelectAsset={setSelectedAsset}
         chartLayout={chartLayout}
         onChangeChartLayout={setChartLayout}
-        wsConnected={wsConnected}
+        streamMode={wsConnected ? 'WS' : httpSyncLive ? 'POLL' : 'OFFLINE'}
         voiceEnabled={voiceEnabled}
         onToggleVoice={handleToggleVoice}
         browserAlertsEnabled={browserAlertsEnabled}

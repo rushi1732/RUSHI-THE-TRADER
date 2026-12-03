@@ -103,8 +103,12 @@ export class XauProvider {
     }
   }
 
-  private async pollLiveQuote(): Promise<void> {
-    if (this.closed || Date.now() - this.lastWsQuoteAt < 5000) return;
+  async pollOnce(): Promise<void> {
+    await this.pollLiveQuote(true);
+  }
+
+  private async pollLiveQuote(force = false): Promise<void> {
+    if (this.closed || (!force && Date.now() - this.lastWsQuoteAt < 5000)) return;
 
     // 1. Swissquote Institutional Spot XAU/USD BBO feed
     try {
@@ -206,38 +210,44 @@ export class XauProvider {
     }
   }
 
-  async fetchHistorical(timeframe: Timeframe): Promise<Candle[]> {
-    // Optional backend TwelveData provider if configured
+  async fetchHistoricalBundle(fastMode = false): Promise<Partial<Record<Timeframe, Candle[]>>> {
     if (config.credentials.twelveDataApiKey) {
-      const td = await this.fetchTwelveDataCandles(timeframe);
-      if (td.length > 0) return td;
+      const results = await Promise.all(
+        (['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as Timeframe[]).map(async (tf) => ({
+          tf,
+          bars: await this.fetchTwelveDataCandles(tf),
+        }))
+      );
+      const map: Partial<Record<Timeframe, Candle[]>> = {};
+      for (const r of results) if (r.bars.length > 0) map[r.tf] = r.bars;
+      if (map['15m'] && map['1h']) return map;
     }
 
-    // CNBC Spot Gold (`XAU=`) multi-timeframe historical spot bars + aggregation
-    if (timeframe === '15m') {
-      const m5 = await this.fetchCnbcBars('5M', 14, '5m');
-      if (m5.length > 0) return aggregateCandles(m5, '15m');
-    }
-    if (timeframe === '4h') {
-      const h1 = await this.fetchCnbcBars('1H', 120, '1h');
-      if (h1.length > 0) return aggregateCandles(h1, '4h');
-    }
+    const [m1, m5, h1, d1] = await Promise.all([
+      this.fetchCnbcBars('1M', fastMode ? 1 : 2, '1m'),
+      this.fetchCnbcBars('5M', fastMode ? 8 : 14, '5m'),
+      this.fetchCnbcBars('1H', fastMode ? 45 : 120, '1h'),
+      this.fetchCnbcBars('1D', fastMode ? 220 : 550, '1d'),
+    ]);
 
-    const cnbcMap: Partial<Record<Timeframe, { code: string; days: number }>> = {
-      '1m': { code: '1M', days: 3 },
-      '5m': { code: '5M', days: 12 },
-      '30m': { code: '30M', days: 35 },
-      '1h': { code: '1H', days: 120 },
-      '1d': { code: '1D', days: 550 },
+    const safeM5 = m5.length > 0 ? m5 : await this.fetchGoldBrokerFallback('5m');
+    const safeM1 = m1.length > 0 ? m1 : await this.fetchGoldBrokerFallback('1m');
+    const safeH1 = h1.length > 0 ? h1 : aggregateCandles(safeM5, '1h');
+
+    return {
+      '1m': safeM1,
+      '5m': safeM5,
+      '15m': aggregateCandles(safeM5, '15m'),
+      '30m': aggregateCandles(safeM5, '30m'),
+      '1h': safeH1,
+      '4h': aggregateCandles(safeH1, '4h'),
+      '1d': d1.length > 0 ? d1 : aggregateCandles(safeH1, '1d'),
     };
-    const spec = cnbcMap[timeframe];
-    if (spec) {
-      const bars = await this.fetchCnbcBars(spec.code, spec.days, timeframe);
-      if (bars.length > 0) return bars;
-    }
+  }
 
-    // Fallback: GoldBroker intraday 1m snapshots aggregated to target timeframe
-    return this.fetchGoldBrokerFallback(timeframe);
+  async fetchHistorical(timeframe: Timeframe): Promise<Candle[]> {
+    const bundle = await this.fetchHistoricalBundle(false);
+    return bundle[timeframe] || [];
   }
 
   private async fetchCnbcBars(tfCode: string, lookbackDays: number, targetTf: Timeframe): Promise<Candle[]> {

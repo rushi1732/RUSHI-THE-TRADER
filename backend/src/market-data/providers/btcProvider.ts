@@ -166,8 +166,12 @@ export class BtcProvider {
     }
   }
 
-  private async pollRestFallback(): Promise<void> {
-    if (this.closed || Date.now() - this.lastWsQuoteAt < 10_000) return;
+  async pollOnce(): Promise<void> {
+    await this.pollRestFallback(true);
+  }
+
+  private async pollRestFallback(force = false): Promise<void> {
+    if (this.closed || (!force && Date.now() - this.lastWsQuoteAt < 10_000)) return;
     try {
       const res = await fetch('https://api.exchange.coinbase.com/products/BTC-USD/ticker', {
         headers: { 'User-Agent': 'InstitutionalQuantTerminal/1.0' },
@@ -229,18 +233,39 @@ export class BtcProvider {
     }
   }
 
+  async fetchHistoricalBundle(fastMode = false): Promise<Partial<Record<Timeframe, Candle[]>>> {
+    const batchCount = fastMode ? 1 : 2;
+    const [m1, m5, m15, h1, d1] = await Promise.all([
+      this.fetchHistoricalSingle('1m', batchCount),
+      this.fetchHistoricalSingle('5m', batchCount),
+      this.fetchHistoricalSingle('15m', batchCount),
+      this.fetchHistoricalSingle('1h', batchCount),
+      this.fetchHistoricalSingle('1d', batchCount),
+    ]);
+    return {
+      '1m': m1,
+      '5m': m5,
+      '15m': m15,
+      '30m': aggregateCandles(m15, '30m'),
+      '1h': h1,
+      '4h': aggregateCandles(h1, '4h'),
+      '1d': d1,
+    };
+  }
+
   async fetchHistorical(timeframe: Timeframe): Promise<Candle[]> {
-    // Coinbase natively supports 60 (1m), 300 (5m), 900 (15m), 3600 (1h), 21600 (6h), 86400 (1d)
-    // Aggregate 30m from 15m, and 4h from 1h (or Binance 4h directly) for exact boundary alignment!
     if (timeframe === '30m') {
-      const m15 = await this.fetchCoinbaseCandles(900, '15m');
+      const m15 = await this.fetchHistoricalSingle('15m', 2);
       if (m15.length > 0) return aggregateCandles(m15, '30m');
     }
     if (timeframe === '4h') {
-      const h1 = await this.fetchCoinbaseCandles(3600, '1h');
+      const h1 = await this.fetchHistoricalSingle('1h', 2);
       if (h1.length > 0) return aggregateCandles(h1, '4h');
     }
+    return this.fetchHistoricalSingle(timeframe, 2);
+  }
 
+  private async fetchHistoricalSingle(timeframe: Timeframe, batchCount = 2): Promise<Candle[]> {
     const granMap: Partial<Record<Timeframe, number>> = {
       '1m': 60,
       '5m': 300,
@@ -250,7 +275,7 @@ export class BtcProvider {
     };
     const gran = granMap[timeframe];
     if (gran) {
-      const cb = await this.fetchCoinbaseCandles(gran, timeframe);
+      const cb = await this.fetchCoinbaseCandles(gran, timeframe, batchCount);
       if (cb.length > 0) return cb;
     }
 
@@ -266,8 +291,8 @@ export class BtcProvider {
     };
     try {
       const res = await fetch(
-        `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${binanceInterval[timeframe]}&limit=500`,
-        { signal: AbortSignal.timeout(7000) }
+        `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${binanceInterval[timeframe]}&limit=350`,
+        { signal: AbortSignal.timeout(5000) }
       );
       if (res.status === 429) {
         this.callbacks.onRateLimit();
@@ -292,34 +317,31 @@ export class BtcProvider {
     }
   }
 
-  private async fetchCoinbaseCandles(granularity: number, tf: Timeframe): Promise<Candle[]> {
+  private async fetchCoinbaseCandles(granularity: number, tf: Timeframe, batchCount = 2): Promise<Candle[]> {
     try {
-      // Paginate 2 batches (~600 bars total) cleanly without exceeding rate limit
       const nowSec = Math.floor(Date.now() / 1000);
       const batchSpan = granularity * 300;
-      const batches = [
-        [nowSec - batchSpan, nowSec],
-        [nowSec - batchSpan * 2, nowSec - batchSpan],
-      ];
-      const collected: Candle[] = [];
-      for (const [startSec, endSec] of batches) {
-        const url = `https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=${granularity}&start=${new Date(
-          startSec * 1000
-        ).toISOString()}&end=${new Date(endSec * 1000).toISOString()}`;
-        const res = await fetch(url, {
-          headers: { 'User-Agent': 'InstitutionalQuantTerminal/1.0' },
-          signal: AbortSignal.timeout(7000),
-        });
-        if (res.status === 429) {
-          this.callbacks.onRateLimit();
-          break;
-        }
-        if (!res.ok) continue;
-        const rows = (await res.json()) as Array<[number, number, number, number, number, number]>;
-        // Coinbase format: [time_sec, low, high, open, close, volume]
-        for (const r of rows) {
-          collected.push({
-            symbol: 'BTCUSD',
+      const batches: Array<[number, number]> = [];
+      for (let b = 0; b < batchCount; b++) {
+        batches.push([nowSec - batchSpan * (b + 1), nowSec - batchSpan * b]);
+      }
+      const results = await Promise.all(
+        batches.map(async ([startSec, endSec]) => {
+          const url = `https://api.exchange.coinbase.com/products/BTC-USD/candles?granularity=${granularity}&start=${new Date(
+            startSec * 1000
+          ).toISOString()}&end=${new Date(endSec * 1000).toISOString()}`;
+          const res = await fetch(url, {
+            headers: { 'User-Agent': 'InstitutionalQuantTerminal/1.0' },
+            signal: AbortSignal.timeout(5000),
+          });
+          if (res.status === 429) {
+            this.callbacks.onRateLimit();
+            return [] as Candle[];
+          }
+          if (!res.ok) return [] as Candle[];
+          const rows = (await res.json()) as Array<[number, number, number, number, number, number]>;
+          return rows.map((r) => ({
+            symbol: 'BTCUSD' as const,
             timeframe: tf,
             time: r[0] * 1000,
             open: r[3],
@@ -329,10 +351,10 @@ export class BtcProvider {
             volume: r[5],
             isClosed: false,
             source: 'Coinbase Exchange BTC-USD',
-          });
-        }
-      }
-      return collected.sort((a, b) => a.time - b.time);
+          }));
+        })
+      );
+      return results.flat().sort((a, b) => a.time - b.time);
     } catch {
       return [];
     }

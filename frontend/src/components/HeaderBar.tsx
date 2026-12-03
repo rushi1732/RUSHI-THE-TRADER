@@ -16,7 +16,7 @@ interface HeaderBarProps {
   onSelectAsset: (sym: AssetSymbol) => void;
   chartLayout: 'SINGLE' | 'SPLIT';
   onChangeChartLayout: (layout: 'SINGLE' | 'SPLIT') => void;
-  wsConnected: boolean;
+  streamMode: 'WS' | 'POLL' | 'OFFLINE';
   voiceEnabled: boolean;
   onToggleVoice: () => void;
   browserAlertsEnabled: boolean;
@@ -30,7 +30,7 @@ export function HeaderBar({
   onSelectAsset,
   chartLayout,
   onChangeChartLayout,
-  wsConnected,
+  streamMode,
   voiceEnabled,
   onToggleVoice,
   browserAlertsEnabled,
@@ -127,13 +127,15 @@ export function HeaderBar({
 
           <div
             className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap border px-2 py-1 text-[11px] font-medium ${
-              wsConnected
+              streamMode !== 'OFFLINE'
                 ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
                 : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
             }`}
           >
             <Activity className="h-3.5 w-3.5" />
-            <span>{wsConnected ? 'WS LIVE' : 'RECONNECT'}</span>
+            <span>
+              {streamMode === 'WS' ? 'WS LIVE' : streamMode === 'POLL' ? 'LIVE SYNC' : 'RECONNECT'}
+            </span>
           </div>
 
           <button

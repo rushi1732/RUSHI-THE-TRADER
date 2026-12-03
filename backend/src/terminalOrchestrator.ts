@@ -42,6 +42,7 @@ export class TerminalOrchestrator {
   };
   private sink: BroadcastSink = { broadcast: () => {} };
   private evalTimer: NodeJS.Timeout | null = null;
+  private serverlessBootPromise: Promise<void> | null = null;
 
   constructor(public readonly db: TerminalDatabase) {
     this.notifications = new NotificationService(db);
@@ -90,10 +91,39 @@ export class TerminalOrchestrator {
   async start(): Promise<void> {
     this.db.insertLog('INFO', 'SYSTEM', 'Orchestrator', 'Starting Institutional Gold & Bitcoin Terminal...');
     await this.marketData.start();
+    this.runStartupBacktestsAndArm();
 
+    // Periodic 15s safety re-evaluation in case bar close transitions occurred cleanly
+    this.evalTimer = setInterval(() => {
+      for (const sym of SUPPORTED_ASSETS) {
+        this.evaluateSymbol(sym, false);
+      }
+    }, 15_000);
+  }
+
+  async ensureServerlessReady(): Promise<void> {
+    if (!this.serverlessBootPromise) {
+      this.serverlessBootPromise = (async () => {
+        this.db.insertLog('INFO', 'SYSTEM', 'Orchestrator', 'Initializing Vercel Serverless Quant Terminal...');
+        await this.marketData.startServerless();
+        this.runStartupBacktestsAndArm(true);
+      })().catch((err) => {
+        this.serverlessBootPromise = null;
+        throw err;
+      });
+    }
+    await this.serverlessBootPromise;
+    await this.marketData.syncServerlessQuotes(false);
+    for (const sym of SUPPORTED_ASSETS) {
+      this.evaluateSymbol(sym, true);
+    }
+  }
+
+  private runStartupBacktestsAndArm(fastMode = false): void {
     // Requirement #12: Run historical backtesting validation BEFORE enabling live paper signals
+    const limit = fastMode ? 220 : 450;
     for (const symbol of SUPPORTED_ASSETS) {
-      const candles15m = this.marketData.getClosedCandles(symbol, '15m', 450);
+      const candles15m = this.marketData.getClosedCandles(symbol, '15m', limit);
       const report = runWalkForwardBacktest(symbol, '15m', candles15m, config.paperInitialBalanceUsd);
       this.db.saveBacktest(report);
       this.backtestValidated[symbol] = true;
@@ -105,13 +135,6 @@ export class TerminalOrchestrator {
       );
       this.evaluateSymbol(symbol, true);
     }
-
-    // Periodic 15s safety re-evaluation in case bar close transitions occurred cleanly
-    this.evalTimer = setInterval(() => {
-      for (const sym of SUPPORTED_ASSETS) {
-        this.evaluateSymbol(sym, false);
-      }
-    }, 15_000);
   }
 
   stop(): void {

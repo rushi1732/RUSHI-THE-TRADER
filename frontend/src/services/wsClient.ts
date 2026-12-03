@@ -4,7 +4,9 @@ export class TerminalWsClient {
   private ws: WebSocket | null = null;
   private closed = false;
   private reconnectTimer: number | null = null;
-  private backoffMs = 1000;
+  private backoffMs = 1500;
+  private everOpened = false;
+  private preOpenFailures = 0;
 
   constructor(
     private readonly onMessage: WsMessageHandler,
@@ -19,7 +21,9 @@ export class TerminalWsClient {
     this.ws = ws;
 
     ws.onopen = () => {
-      this.backoffMs = 1000;
+      this.everOpened = true;
+      this.preOpenFailures = 0;
+      this.backoffMs = 1500;
       this.onConnectionChange(true);
     };
 
@@ -37,6 +41,11 @@ export class TerminalWsClient {
     ws.onclose = () => {
       this.onConnectionChange(false);
       if (this.closed) return;
+      if (!this.everOpened) {
+        this.preOpenFailures += 1;
+        // On serverless hosts (e.g. Vercel) without persistent WS, stop retrying after 2 probes
+        if (this.preOpenFailures >= 2) return;
+      }
       this.reconnectTimer = window.setTimeout(() => {
         this.backoffMs = Math.min(this.backoffMs * 1.5, 10_000);
         this.connect();

@@ -1,5 +1,6 @@
 import dotenv from 'dotenv';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -41,7 +42,10 @@ function parsePositiveNumber(raw: string | undefined, fallback: number): number 
 }
 
 export function loadConfig(): AppConfig {
-  const defaultDb = path.join(projectRoot, 'backend', 'data', 'terminal.db');
+  const isVercel = Boolean(process.env.VERCEL);
+  const defaultDb = isVercel
+    ? path.join(os.tmpdir(), 'terminal.db')
+    : path.join(projectRoot, 'backend', 'data', 'terminal.db');
   const rawDb = process.env.DB_PATH?.trim();
   const dbPath = rawDb
     ? path.isAbsolute(rawDb)

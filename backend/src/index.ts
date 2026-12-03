@@ -11,17 +11,35 @@ import { TerminalDatabase } from './db/database.js';
 import { TerminalOrchestrator } from './terminalOrchestrator.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const isServerless = Boolean(process.env.VERCEL);
 
-async function main(): Promise<void> {
-  const db = new TerminalDatabase(config.dbPath, config.paperInitialBalanceUsd);
-  const orchestrator = new TerminalOrchestrator(db);
+const db = new TerminalDatabase(config.dbPath, config.paperInitialBalanceUsd);
+const orchestrator = new TerminalOrchestrator(db);
 
-  const app = express();
-  app.use(cors());
-  app.use(express.json());
-  app.use('/api', createApiRouter(orchestrator));
+const app = express();
+app.use(cors());
+app.use(express.json());
 
-  // Serve built frontend bundle when available (handles both tsx dev and compiled dist layout)
+if (isServerless) {
+  app.use(async (_req, _res, next) => {
+    try {
+      await orchestrator.ensureServerlessReady();
+      next();
+    } catch (err) {
+      next(err);
+    }
+  });
+}
+
+const apiRouter = createApiRouter(orchestrator);
+app.use('/api', apiRouter);
+if (isServerless) {
+  // Support both /api/* and stripped /* paths when routed via Vercel Services
+  app.use('/', apiRouter);
+}
+
+// Serve built frontend bundle when running as unified local Node server
+if (!isServerless) {
   const frontendCandidates = [
     path.resolve(__dirname, '../../frontend/dist'),
     path.resolve(__dirname, '../../../../frontend/dist'),
@@ -47,7 +65,9 @@ async function main(): Promise<void> {
     console.log(`[terminal] Backend API + WebSocket listening on http://localhost:${config.port}`);
   });
 
-  await orchestrator.start();
+  orchestrator.start().catch((err) => {
+    console.error('[terminal] Startup error:', err);
+  });
 
   const shutdown = () => {
     console.log('[terminal] Shutting down gracefully...');
@@ -63,7 +83,4 @@ async function main(): Promise<void> {
   process.on('SIGTERM', shutdown);
 }
 
-main().catch((err) => {
-  console.error('[terminal] Fatal startup error:', err);
-  process.exit(1);
-});
+export default app;

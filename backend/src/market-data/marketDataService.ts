@@ -43,6 +43,7 @@ export class MarketDataService {
   private readonly btcProvider: BtcProvider;
   private watchdogTimer: NodeJS.Timeout | null = null;
   private backfillTimer: NodeJS.Timeout | null = null;
+  private lastServerlessPollAt = 0;
 
   constructor(
     private readonly db: TerminalDatabase,
@@ -97,18 +98,7 @@ export class MarketDataService {
   }
 
   async start(): Promise<void> {
-    // 1. Hydrate from SQLite cache first so charts load immediately on restart
-    for (const symbol of SUPPORTED_ASSETS) {
-      for (const tf of SUPPORTED_TIMEFRAMES) {
-        const cached = this.db.getCandles(symbol, tf, 600);
-        if (cached.length > 0) {
-          this.runtimes[symbol].engine.seedHistorical(tf, cached);
-        }
-      }
-    }
-
-    // 2. Backfill historical OHLCV from upstream providers across all 7 timeframes
-    await Promise.all([this.refreshHistorical('XAUUSD'), this.refreshHistorical('BTCUSD')]);
+    await this.hydrateCacheAndHistory();
 
     // 3. Start live WebSocket / low-latency tick streams
     this.xauProvider.start();
@@ -123,6 +113,34 @@ export class MarketDataService {
     }, 300_000);
   }
 
+  async startServerless(): Promise<void> {
+    await this.hydrateCacheAndHistory(true);
+    await this.syncServerlessQuotes(true);
+  }
+
+  async syncServerlessQuotes(force = false): Promise<void> {
+    const now = Date.now();
+    if (!force && now - this.lastServerlessPollAt < 2500) return;
+    this.lastServerlessPollAt = now;
+    await Promise.all([this.xauProvider.pollOnce(), this.btcProvider.pollOnce()]);
+    this.runWatchdog();
+  }
+
+  private async hydrateCacheAndHistory(fastMode = false): Promise<void> {
+    for (const symbol of SUPPORTED_ASSETS) {
+      for (const tf of SUPPORTED_TIMEFRAMES) {
+        const cached = this.db.getCandles(symbol, tf, 600);
+        if (cached.length > 0) {
+          this.runtimes[symbol].engine.seedHistorical(tf, cached);
+        }
+      }
+    }
+    await Promise.all([
+      this.refreshHistorical('XAUUSD', fastMode),
+      this.refreshHistorical('BTCUSD', fastMode),
+    ]);
+  }
+
   stop(): void {
     if (this.watchdogTimer) clearInterval(this.watchdogTimer);
     if (this.backfillTimer) clearInterval(this.backfillTimer);
@@ -130,21 +148,19 @@ export class MarketDataService {
     this.btcProvider.stop();
   }
 
-  async refreshHistorical(symbol: AssetSymbol): Promise<void> {
+  async refreshHistorical(symbol: AssetSymbol, fastMode = false): Promise<void> {
     const provider = symbol === 'XAUUSD' ? this.xauProvider : this.btcProvider;
     const rt = this.runtimes[symbol];
     try {
-      const results = await Promise.all(
-        SUPPORTED_TIMEFRAMES.map(async (tf) => ({
-          tf,
-          candles: await provider.fetchHistorical(tf),
-        }))
-      );
+      const bundle = await provider.fetchHistoricalBundle(fastMode);
       let seededTotal = 0;
-      for (const { tf, candles } of results) {
+      for (const tf of SUPPORTED_TIMEFRAMES) {
+        const candles = bundle[tf] || [];
         if (candles.length === 0) continue;
         const merged = rt.engine.seedHistorical(tf, candles);
-        this.db.upsertCandles(merged.slice(-300));
+        if (!fastMode) {
+          this.db.upsertCandles(merged.slice(-300));
+        }
         seededTotal += candles.length;
       }
       this.db.insertLog(
