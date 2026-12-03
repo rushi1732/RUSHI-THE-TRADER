@@ -278,7 +278,7 @@ export function CandlestickChartPanel({
       const lines: Array<{ price: number; color: string; title: string; style: LineStyle; width: 1 | 2 }> = [
         {
           price: activeTrade.entryPrice,
-          color: '#d4a84f',
+          color: '#e2e8f0',
           title: `ENTRY ${formatPrice(activeTrade.entryPrice, symbol)} (${remPct}% rem)`,
           style: LineStyle.Solid,
           width: 2,

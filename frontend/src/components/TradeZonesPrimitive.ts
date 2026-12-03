@@ -24,8 +24,6 @@ class TradeZonesRenderer implements IPrimitivePaneRenderer {
     const yEntry = this.series.priceToCoordinate(t.entryPrice);
     const ySl = this.series.priceToCoordinate(t.stopLoss);
     const yTp3 = this.series.priceToCoordinate(t.tp3);
-    const yEzLow = this.series.priceToCoordinate(t.entryZoneLow);
-    const yEzHigh = this.series.priceToCoordinate(t.entryZoneHigh);
 
     if (yEntry === null || ySl === null || yTp3 === null) return;
 
@@ -40,25 +38,17 @@ class TradeZonesRenderer implements IPrimitivePaneRenderer {
           : 0;
       const width = Math.max(40, mediaSize.width - startX);
 
-      // 1. Risk Zone (Entry -> Stop Loss)
+      // 1. Risk Zone (Entry -> Stop Loss): clean Red
       const riskTop = Math.min(yEntry, ySl);
       const riskHeight = Math.max(2, Math.abs(ySl - yEntry));
-      context.fillStyle = 'rgba(239, 68, 68, 0.11)';
+      context.fillStyle = 'rgba(239, 68, 68, 0.22)';
       context.fillRect(startX, riskTop, width, riskHeight);
 
-      // 2. Reward Zone (Entry -> TP3)
+      // 2. Reward Zone (Entry -> TP3): clean Green
       const rewardTop = Math.min(yEntry, yTp3);
       const rewardHeight = Math.max(2, Math.abs(yTp3 - yEntry));
-      context.fillStyle = 'rgba(16, 185, 129, 0.09)';
+      context.fillStyle = 'rgba(16, 185, 129, 0.20)';
       context.fillRect(startX, rewardTop, width, rewardHeight);
-
-      // 3. Entry Zone Highlight
-      if (yEzLow !== null && yEzHigh !== null) {
-        const ezTop = Math.min(yEzLow, yEzHigh);
-        const ezHeight = Math.max(4, Math.abs(yEzHigh - yEzLow));
-        context.fillStyle = 'rgba(212, 168, 79, 0.16)';
-        context.fillRect(startX, ezTop, width, ezHeight);
-      }
     });
   }
 }
