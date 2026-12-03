@@ -270,9 +270,12 @@ export class PaperTradeEngine {
     const tp2 = roundPrice(entryPrice + dirSign * tp2Pips * pipSize);
     const tp3 = roundPrice(entryPrice + dirSign * tp3Pips * pipSize);
 
-    // Reject if live price slipped so far against planned entry that SL protection would be compromised
-    if (signal.action === 'BUY' && entryPrice < signal.entryPrice - slDist * 0.4) return null;
-    if (signal.action === 'SELL' && entryPrice > signal.entryPrice + slDist * 0.4) return null;
+    // Reject only if live price already invalidated structural stop OR chased > 60% of SL distance past entry
+    if (signal.action === 'BUY') {
+      if (entryPrice <= signal.stopLoss || entryPrice > signal.entryPrice + slDist * 0.6) return null;
+    } else {
+      if (entryPrice >= signal.stopLoss || entryPrice < signal.entryPrice - slDist * 0.6) return null;
+    }
 
     // Anti-martingale: cap dollar risk by BOTH maxRiskPerTradeUsd AND current equity % (never increases after a loss)
     const account = this.db.getAccountState();

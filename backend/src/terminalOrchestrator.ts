@@ -2,7 +2,6 @@ import {
   FIXED_TRADE_PIPS,
   SUPPORTED_ASSETS,
   SUPPORTED_TIMEFRAMES,
-  TIMEFRAME_MS,
   type AssetSnapshot,
   type AssetSymbol,
   type BacktestReport,
@@ -45,7 +44,6 @@ export class TerminalOrchestrator {
   private sink: BroadcastSink = { broadcast: () => {} };
   private evalTimer: NodeJS.Timeout | null = null;
   private serverlessBootPromise: Promise<void> | null = null;
-  private manualResetFlag = false;
 
   constructor(public readonly db: TerminalDatabase) {
     this.notifications = new NotificationService(db);
@@ -76,13 +74,8 @@ export class TerminalOrchestrator {
       onCandleClosed: (symbol, closedCandles) => this.handleCandleClosed(symbol, closedCandles),
       onHealthChange: (symbol, status) => {
         this.sink.broadcast('provider:status', status);
-        // When live feed restores/arms, reconstruct any active recent closed-candle trade if DB is empty & evaluate live entry
-        if (status.entryAllowed && this.backtestValidated[symbol]) {
-          this.replayRecentWindowIfEmpty(symbol, 16);
-          this.evaluateSymbol(symbol, true);
-        } else {
-          this.evaluateSymbol(symbol, false);
-        }
+        // Re-evaluate live entry when feed restores/arms
+        this.evaluateSymbol(symbol, status.entryAllowed && this.backtestValidated[symbol]);
       },
     });
 
@@ -149,89 +142,11 @@ export class TerminalOrchestrator {
         'Backtester',
         `Startup 150/300/450/600p validation backtest complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper engine armed`
       );
-      this.replayRecentWindowIfEmpty(symbol, fastMode ? 12 : 16);
       this.evaluateSymbol(symbol, true);
     }
   }
 
-  private replayRecentWindowIfEmpty(symbol: AssetSymbol, lookbackBars: number): void {
-    if (this.manualResetFlag || !this.backtestValidated[symbol]) return;
-    if (this.paperEngine.getActiveTrade(symbol) !== null) return;
-    if (this.db.getTradeHistory(50).some((t) => t.symbol === symbol)) return;
-
-    const c15 = this.marketData.getClosedCandles(symbol, '15m', 350);
-    if (c15.length < 55) return;
-
-    const providerStatus = this.marketData.getProviderStatus(symbol);
-    if (!providerStatus.entryAllowed) return;
-
-    const closedAll: Record<Timeframe, Candle[]> = {
-      '1m': this.marketData.getClosedCandles(symbol, '1m', 350),
-      '5m': this.marketData.getClosedCandles(symbol, '5m', 350),
-      '15m': c15,
-      '30m': this.marketData.getClosedCandles(symbol, '30m', 350),
-      '1h': this.marketData.getClosedCandles(symbol, '1h', 350),
-      '4h': this.marketData.getClosedCandles(symbol, '4h', 350),
-      '1d': this.marketData.getClosedCandles(symbol, '1d', 350),
-    };
-
-    const quote = this.marketData.getLatestQuote(symbol);
-    const spread = quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0);
-    const startIdx = Math.max(45, c15.length - lookbackBars);
-
-    for (let i = startIdx; i < c15.length; i++) {
-      const barCloseTime = c15[i].time + TIMEFRAME_MS['15m'];
-      const active = this.paperEngine.getActiveTrade(symbol);
-
-      if (active) {
-        this.paperEngine.processMarketUpdate(symbol, {
-          open: c15[i].open,
-          high: c15[i].high,
-          low: c15[i].low,
-          close: c15[i].close,
-          timestamp: barCloseTime,
-        });
-        continue;
-      }
-
-      const causalByTf = {} as Record<Timeframe, Candle[]>;
-      for (const tf of SUPPORTED_TIMEFRAMES) {
-        const tfMs = TIMEFRAME_MS[tf];
-        causalByTf[tf] = closedAll[tf].filter((c) => c.time + tfMs <= barCloseTime);
-      }
-      if (causalByTf['15m'].length < 40) continue;
-
-      const sig = evaluateConfluence({
-        symbol,
-        closedCandlesByTf: causalByTf,
-        primaryTimeframe: '15m',
-        providerStatus,
-        accountBalanceUsd: this.db.getAccountState().balanceUsd,
-        spread,
-        riskProtection: this.paperEngine.getRiskProtectionState(barCloseTime),
-        lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
-      });
-
-      if (sig.action !== 'WAITING' && sig.entryPrice !== null) {
-        const nextOpen = i + 1 < c15.length ? c15[i + 1].open : quote?.mid ?? c15[i].close;
-        this.paperEngine.tryOpenTradeFromSignal(symbol, sig, nextOpen);
-      }
-    }
-
-    if (this.paperEngine.getActiveTrade(symbol) && quote) {
-      const execPrice = quote.mid;
-      this.paperEngine.processMarketUpdate(symbol, {
-        open: execPrice,
-        high: execPrice,
-        low: execPrice,
-        close: execPrice,
-        timestamp: quote.timestamp,
-      });
-    }
-  }
-
   resetPaperAccount(initialBalanceUsd: number): void {
-    this.manualResetFlag = true;
     this.paperEngine.resetAccount(initialBalanceUsd);
   }
 
@@ -408,7 +323,28 @@ export class TerminalOrchestrator {
         if (chosenSignal.action !== 'WAITING') {
           const execPrice =
             chosenSignal.action === 'BUY' ? quote.ask || quote.mid : quote.bid || quote.mid;
-          this.paperEngine.tryOpenTradeFromSignal(symbol, chosenSignal, execPrice);
+          const opened = this.paperEngine.tryOpenTradeFromSignal(symbol, chosenSignal, execPrice);
+          if (!opened) {
+            chosenSignal = {
+              ...chosenSignal,
+              action: 'WAITING',
+              statusLabel: 'WAITING FOR VALID ENTRY ZONE',
+              entryPrice: null,
+              stopLoss: null,
+              tp1: null,
+              tp2: null,
+              tp3: null,
+              riskRewardRatio: null,
+              positionUnits: null,
+              riskAmountUsd: null,
+            };
+            this.latestSignals[symbol] = chosenSignal;
+            this.sink.broadcast('signal:updated', {
+              symbol,
+              signal: chosenSignal,
+              tradeState: this.paperEngine.getTradeState(symbol),
+            });
+          }
         }
       }
       if (!this.paperEngine.getActiveTrade(symbol)) {

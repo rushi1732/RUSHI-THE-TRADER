@@ -11,7 +11,6 @@ import {
   type IPriceLine,
   type ISeriesApi,
   type ISeriesMarkersPluginApi,
-  type SeriesMarker,
   type Time,
 } from 'lightweight-charts';
 import { Lock, Maximize2 } from 'lucide-react';
@@ -19,7 +18,6 @@ import { useEffect, useRef, useState } from 'react';
 import {
   FIXED_TRADE_PIPS,
   SUPPORTED_TIMEFRAMES,
-  TIMEFRAME_MS,
   type AssetSymbol,
   type Candle,
   type LiveQuote,
@@ -61,7 +59,7 @@ export function CandlestickChartPanel({
   quote,
   providerStatus,
   activeTrade,
-  closedTrades,
+  closedTrades: _closedTrades,
   latestTickCandle,
 }: CandlestickChartPanelProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -330,39 +328,11 @@ export function CandlestickChartPanel({
       zonePrimitiveRef.current?.setTrade(null, timeframe);
     }
 
-    // Preserved closed trade markers (concise, non-cluttered: entry + exit snapped to candle boundary)
-    if (markersRef.current && candles.length > 0) {
-      const tfMs = TIMEFRAME_MS[timeframe];
-      const snapSec = (ms: number) => Math.floor((Math.floor(ms / tfMs) * tfMs) / 1000) as Time;
-      const minTimeSec = Math.floor(candles[0].time / 1000);
-      const markers: SeriesMarker<Time>[] = [];
-      const assetClosed = closedTrades
-        .filter((t) => t.symbol === symbol && Math.floor(t.openedAt / 1000) >= minTimeSec)
-        .slice(0, 12);
-
-      for (const t of assetClosed) {
-        markers.push({
-          time: snapSec(t.openedAt),
-          position: t.side === 'BUY' ? 'belowBar' : 'aboveBar',
-          color: t.side === 'BUY' ? '#10b981' : '#ef4444',
-          shape: t.side === 'BUY' ? 'arrowUp' : 'arrowDown',
-          text: `${t.side} @ ${formatPrice(t.entryPrice, symbol)}`,
-        });
-        if (t.closedAt && t.exitPrice !== null) {
-          markers.push({
-            time: snapSec(t.closedAt),
-            position: t.exitReason === 'TP3_HIT' ? 'aboveBar' : 'belowBar',
-            color: t.exitReason === 'TP3_HIT' ? '#34d399' : '#f87171',
-            shape: 'circle',
-            text: `${t.exitReason === 'TP3_HIT' ? 'TP3' : 'SL'} @ ${formatPrice(t.exitPrice, symbol)}`,
-          });
-        }
-      }
-
-      markers.sort((a, b) => Number(a.time) - Number(b.time));
-      markersRef.current.setMarkers(markers);
+    // Keep chart uncluttered: display only the single active trade cleanly; full closed history lives in TradeHistoryTable
+    if (markersRef.current) {
+      markersRef.current.setMarkers([]);
     }
-  }, [activeTrade, closedTrades, candles, symbol, timeframe]);
+  }, [activeTrade, candles, symbol, timeframe]);
 
   const latestBar = hoverOhlc || candles[candles.length - 1] || null;
   const markPrice = quote?.mid ?? latestBar?.close ?? activeTrade?.entryPrice ?? null;
