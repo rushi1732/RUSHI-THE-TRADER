@@ -93,13 +93,14 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     candidateDirection = 'BEARISH';
   }
 
-  // Extract entry zone & structural invalidation hints from Sweeps, OB/FVG, Fib OTE, and SMC
+  // Pass explicit invalidation override when a confirmed sweep provides its exact wick level;
+  // otherwise let Strategy 6 evaluate aligned OB/FVG/OTE bounds, 5m LTF swings, and primary swings within <=150p max SL.
   const invHint =
+    sweeps.direction === candidateDirection &&
+    sweeps.confirmed &&
     typeof sweeps.metrics.invalidationLevel === 'number'
       ? sweeps.metrics.invalidationLevel
-      : candidateDirection === 'BULLISH'
-        ? smc.lastSwingLow
-        : smc.lastSwingHigh;
+      : null;
 
   let entryZoneHint: { low: number; high: number } | null = null;
   if (fibOte.zones?.oteZone && fibOte.direction === candidateDirection) {
@@ -117,10 +118,11 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
 
   const maxRiskUsd = riskProtection?.maxRiskPerTradeUsd ?? config.paperMaxRiskUsd;
 
-  // Run Strategy 6: Fixed 150-pip SL & 300/450/600-pip Multi-Target Risk-to-Reward
+  // Run Strategy 6: Max 150-pip Structural SL & 2R/3R/4R Multi-Target Risk-to-Reward
   const riskTargets = analyzeRiskTargets({
     symbol,
     candles: execCandles,
+    ltfCandles,
     timeframe: primaryTimeframe,
     candidateDirection,
     accountBalanceUsd,

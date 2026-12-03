@@ -27,7 +27,11 @@ export function SignalPanel({
   const tp1Pct = riskProtection?.tp1ClosePct ?? 40;
   const tp2Pct = riskProtection?.tp2ClosePct ?? 35;
   const tp3Pct = Math.max(0, 100 - tp1Pct - tp2Pct);
-  const pipSize = pipSpec?.pipSize ?? (signal.symbol === 'XAUUSD' ? 0.1 : 1.0);
+  const pipSize = pipSpec?.pipSize ?? (signal.symbol === 'XAUUSD' ? 0.1 : 10.0);
+  const sigSlPips = signal.slPips || FIXED_TRADE_PIPS.SL;
+  const sigTp1Pips = signal.tp1Pips || sigSlPips * 2;
+  const sigTp2Pips = signal.tp2Pips || sigSlPips * 3;
+  const sigTp3Pips = signal.tp3Pips || sigSlPips * 4;
 
   const badgeClass =
     signal.action === 'BUY'
@@ -105,25 +109,25 @@ export function SignalPanel({
             </span>
           </div>
           <div className="flex items-center justify-between px-3 py-2">
-            <span className="text-slate-400">STOP LOSS (-{FIXED_TRADE_PIPS.SL}p / 1R)</span>
+            <span className="text-slate-400">STOP LOSS (-{sigSlPips}p max / 1R)</span>
             <span className="font-mono-num font-semibold text-rose-400">
               {isActionable && signal.stopLoss !== null ? formatPrice(signal.stopLoss, signal.symbol) : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between px-3 py-2">
-            <span className="text-slate-400">TP1 (+{FIXED_TRADE_PIPS.TP1}p / 2R · {tp1Pct}%)</span>
+            <span className="text-slate-400">TP1 (+{sigTp1Pips}p / 2R · {tp1Pct}%)</span>
             <span className="font-mono-num font-semibold text-emerald-400">
               {isActionable && signal.tp1 !== null ? formatPrice(signal.tp1, signal.symbol) : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between px-3 py-2">
-            <span className="text-slate-400">TP2 (+{FIXED_TRADE_PIPS.TP2}p / 3R · {tp2Pct}%)</span>
+            <span className="text-slate-400">TP2 (+{sigTp2Pips}p / 3R · {tp2Pct}%)</span>
             <span className="font-mono-num font-semibold text-emerald-400">
               {isActionable && signal.tp2 !== null ? formatPrice(signal.tp2, signal.symbol) : '—'}
             </span>
           </div>
           <div className="flex items-center justify-between px-3 py-2">
-            <span className="text-slate-400">TP3 (+{FIXED_TRADE_PIPS.TP3}p / 4R · {tp3Pct}% Closes)</span>
+            <span className="text-slate-400">TP3 (+{sigTp3Pips}p / 4R · {tp3Pct}% Closes)</span>
             <span className="font-mono-num font-semibold text-emerald-300">
               {isActionable && signal.tp3 !== null ? formatPrice(signal.tp3, signal.symbol) : '—'}
             </span>
@@ -131,7 +135,7 @@ export function SignalPanel({
           <div className="flex items-center justify-between px-3 py-2">
             <span className="text-slate-400">RISK-REWARD</span>
             <span className="font-mono-num font-semibold text-slate-100">
-              {isActionable && signal.riskRewardRatio !== null ? `1 : ${signal.riskRewardRatio.toFixed(2)}` : '1 : 2 / 3 / 4 (Fixed)'}
+              {isActionable && signal.riskRewardRatio !== null ? `1 : ${signal.riskRewardRatio.toFixed(2)}` : '1 : 2 / 3 / 4 (<=150p SL)'}
             </span>
           </div>
           <div className="flex items-center justify-between px-3 py-2">

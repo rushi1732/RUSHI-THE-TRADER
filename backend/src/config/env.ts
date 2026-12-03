@@ -58,11 +58,11 @@ function parseNonNegativePct(raw: string | undefined, fallback: number, max = 10
 
 function parseProviderPipMap(raw: string | undefined): Record<string, number> {
   const defaults: Record<string, number> = {
-    coinbase: 1.0,
-    binance: 1.0,
-    kraken: 1.0,
-    bybit: 1.0,
-    twelvedata: 1.0,
+    coinbase: 10.0,
+    binance: 10.0,
+    kraken: 10.0,
+    bybit: 10.0,
+    twelvedata: 10.0,
   };
   if (!raw) return defaults;
   try {
@@ -122,7 +122,7 @@ export function loadConfig(): AppConfig {
     paperTp1ClosePct: tp1ClosePct,
     paperTp2ClosePct: tp2ClosePct,
     xauPipSize: parsePositiveNumber(process.env.XAUUSD_PIP_SIZE, 0.1),
-    btcPipSizeDefault: parsePositiveNumber(process.env.BTCUSD_PIP_SIZE, 1.0),
+    btcPipSizeDefault: parsePositiveNumber(process.env.BTCUSD_PIP_SIZE, 10.0),
     btcProviderPipSizes: parseProviderPipMap(process.env.BTCUSD_PROVIDER_PIP_MAP),
     dataDelayedMs: parsePositiveNumber(process.env.DATA_DELAYED_MS, 18_000),
     dataDisconnectedMs: parsePositiveNumber(process.env.DATA_DISCONNECTED_MS, 45_000),

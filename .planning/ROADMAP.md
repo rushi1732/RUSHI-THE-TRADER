@@ -16,7 +16,7 @@
 **Depends on**: Phase 5
 **Requirements**: PIP-01, PIP-02, VAL-01, MGMT-01, CHART-02, RISK-01, BT-02
 **Success Criteria**:
-  1. XAUUSD uses $0.10/pip ($0.01 precision) and BTCUSD uses provider/instrument configurable pip size across signal calculation, paper trades, backtests, and charts.
-  2. Setups where fixed 150-pip SL fails structural invalidation compatibility or risk limits are rejected.
+  1. XAUUSD uses $0.10/pip ($0.01 precision) and BTCUSD defaults to $10.00/pip (configurable) across signal calculation, paper trades, backtests, and charts.
+  2. Structural invalidation SL is capped strictly at <= 150 pips (1R, never > 150p) with 2R/3R/4R multi-targets; setups requiring > 150p SL are rejected.
   3. Charts show ENTRY, STOP LOSS - 150 PIPS, TP1 - 300 PIPS, TP2 - 450 PIPS, TP3 - 600 PIPS with exact price, pip distance, target hit status, and remaining position percentage.
   4. Backtester reports TP1, TP2, TP3, and SL hit rates net of spread & slippage separately for XAUUSD and BTCUSD.

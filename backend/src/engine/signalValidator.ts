@@ -149,11 +149,11 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
       detail: `Confirmed aligned strategies: ${alignedConfirmedCount}/8, LTF trigger: ${mtf.ltfTrigger}`,
     },
     {
-      name: 'Fixed 150p SL & 1:2/1:3/1:4 R:R Compatibility',
+      name: 'Max 150p SL & 1:2/1:3/1:4 R:R Compatibility',
       passed: entryPlan !== null && riskStrategy.confirmed,
       detail: entryPlan
-        ? `SL ${entryPlan.stopLoss} (-150p) compatible with invalidation ${entryPlan.structuralInvalidation} | TP1 +300p / TP2 +450p / TP3 +600p`
-        : riskStrategy.evidence[0] || 'Fixed 150-pip SL incompatible with structural invalidation or friction',
+        ? `SL ${entryPlan.stopLoss} (-${entryPlan.slPips}p / <=150p max) fits invalidation ${entryPlan.structuralInvalidation} | TP1 +${entryPlan.tp1Pips}p / TP2 +${entryPlan.tp2Pips}p / TP3 +${entryPlan.tp3Pips}p`
+        : riskStrategy.evidence[0] || 'Structural SL exceeds 150-pip max cap or friction limits',
     },
     {
       name: 'Daily Loss & Drawdown Protection',
@@ -188,7 +188,7 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   } else if (!hasValidEntryZone) {
     statusLabel = 'WAITING FOR VALID ENTRY ZONE';
   } else if (!riskStrategy.confirmed) {
-    statusLabel = 'REJECTED — 150P SL INCOMPATIBLE';
+    statusLabel = 'REJECTED — SL > 150P CAP';
   } else {
     statusLabel = 'WAITING FOR CONFIRMATION';
   }
@@ -220,10 +220,10 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     tp2: approvedPlan ? approvedPlan.tp2 : null,
     tp3: approvedPlan ? approvedPlan.tp3 : null,
     pipSize,
-    slPips: FIXED_TRADE_PIPS.SL,
-    tp1Pips: FIXED_TRADE_PIPS.TP1,
-    tp2Pips: FIXED_TRADE_PIPS.TP2,
-    tp3Pips: FIXED_TRADE_PIPS.TP3,
+    slPips: entryPlan ? entryPlan.slPips : FIXED_TRADE_PIPS.SL,
+    tp1Pips: entryPlan ? entryPlan.tp1Pips : FIXED_TRADE_PIPS.TP1,
+    tp2Pips: entryPlan ? entryPlan.tp2Pips : FIXED_TRADE_PIPS.TP2,
+    tp3Pips: entryPlan ? entryPlan.tp3Pips : FIXED_TRADE_PIPS.TP3,
     riskRewardRatio: approvedPlan ? approvedPlan.riskRewardTp3 : null,
     positionUnits: approvedPlan ? approvedPlan.positionUnits : null,
     riskAmountUsd: approvedPlan ? approvedPlan.riskAmountUsd : null,

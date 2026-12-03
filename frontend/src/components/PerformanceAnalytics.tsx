@@ -37,7 +37,7 @@ export function PerformanceAnalytics({
   const [btTf, setBtTf] = useState<Timeframe>('15m');
   const [runningBt, setRunningBt] = useState(false);
 
-  const [btcPipSize, setBtcPipSize] = useState('1.00');
+  const [btcPipSize, setBtcPipSize] = useState('10.00');
   const [maxRiskUsd, setMaxRiskUsd] = useState('100');
   const [maxDailyLossUsd, setMaxDailyLossUsd] = useState('300');
   const [maxDrawdownPct, setMaxDrawdownPct] = useState('6');
@@ -205,7 +205,7 @@ export function PerformanceAnalytics({
               <div className="flex items-center gap-2">
                 <Shield className="h-3.5 w-3.5 text-[#d4a84f]" />
                 <span className="text-[11px] font-semibold tracking-wider text-slate-200 uppercase">
-                  Fixed SL ({FIXED_TRADE_PIPS.SL}p / 1R) &amp; Multi-Target ({FIXED_TRADE_PIPS.TP1}/{FIXED_TRADE_PIPS.TP2}/{FIXED_TRADE_PIPS.TP3}p) Risk Engine
+                  Max {FIXED_TRADE_PIPS.SL}p SL (1R) &amp; Multi-Target (2R/3R/4R up to {FIXED_TRADE_PIPS.TP1}/{FIXED_TRADE_PIPS.TP2}/{FIXED_TRADE_PIPS.TP3}p) Risk Engine
                 </span>
               </div>
               <div className="font-mono-num flex flex-wrap items-center gap-3 text-[10px]">
@@ -213,7 +213,7 @@ export function PerformanceAnalytics({
                   XAUUSD: ${pipSpecs?.XAUUSD?.pipSize.toFixed(2) ?? '0.10'}/pip
                 </span>
                 <span className="text-slate-300">
-                  BTCUSD: ${pipSpecs?.BTCUSD?.pipSize.toFixed(2) ?? '1.00'}/pip
+                  BTCUSD: ${pipSpecs?.BTCUSD?.pipSize.toFixed(2) ?? '10.00'}/pip
                 </span>
                 {riskProtection && (
                   <span
@@ -463,25 +463,25 @@ export function PerformanceAnalytics({
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">TP1 Hit (+300p)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">TP1 Hit (2R)</span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-emerald-400">
                     {bt.tp1HitRatePct.toFixed(1)}% ({bt.tp1HitCount})
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">TP2 Hit (+450p)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">TP2 Hit (3R)</span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-emerald-400">
                     {bt.tp2HitRatePct.toFixed(1)}% ({bt.tp2HitCount})
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">TP3 Hit (+600p)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">TP3 Hit (4R)</span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-emerald-300">
                     {bt.tp3HitRatePct.toFixed(1)}% ({bt.tp3HitCount})
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">SL Hit (-150p)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">SL Hit (&lt;=150p)</span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-rose-400">
                     {bt.slHitRatePct.toFixed(1)}% ({bt.slHitCount})
                   </span>
@@ -529,7 +529,7 @@ export function PerformanceAnalytics({
               </div>
 
               <div className="text-[11px] text-slate-400">
-                Config: {selectedAsset} · Fixed {FIXED_TRADE_PIPS.SL}/{FIXED_TRADE_PIPS.TP1}/{FIXED_TRADE_PIPS.TP2}/{FIXED_TRADE_PIPS.TP3}p · Pip ${pipSpecs?.[selectedAsset]?.pipSize.toFixed(2) ?? (selectedAsset === 'XAUUSD' ? '0.10' : '1.00')} · Spread {formatPrice(bt.assumedSpread, bt.symbol)} · Slippage {formatPrice(bt.assumedSlippage, bt.symbol)} · Window {formatUtcTime(bt.startTime)} to {formatUtcTime(bt.endTime)}
+                Config: {selectedAsset} · Max SL {FIXED_TRADE_PIPS.SL}p (1R) · Targets 2R/3R/4R · Pip ${pipSpecs?.[selectedAsset]?.pipSize.toFixed(2) ?? (selectedAsset === 'XAUUSD' ? '0.10' : '10.00')} · Spread {formatPrice(bt.assumedSpread, bt.symbol)} · Slippage {formatPrice(bt.assumedSlippage, bt.symbol)} · Window {formatUtcTime(bt.startTime)} to {formatUtcTime(bt.endTime)}
               </div>
 
               {/* Strategy-by-Strategy Backtest Table */}

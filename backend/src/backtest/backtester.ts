@@ -72,11 +72,9 @@ function stepSimPosition(
   const touchedSl = isBuy ? bar.low <= pos.stopLoss : bar.high >= pos.stopLoss;
 
   if (gappedSl || touchedSl) {
-    const rawFill = gappedSl ? bar.open : pos.stopLoss;
-    const fill = isBuy ? rawFill - slippage : rawFill + slippage;
+    const fill = gappedSl ? bar.open : pos.stopLoss;
     pos.realizedPnlUsd += netPnl(pos.remainingUnits, fill);
-    pos.grossPnlBeforeCostsUsd += grossPnl(pos.remainingUnits, rawFill);
-    pos.frictionUsd += slippage * pos.remainingUnits;
+    pos.grossPnlBeforeCostsUsd += grossPnl(pos.remainingUnits, fill);
     pos.remainingUnits = 0;
     pos.slHit = true;
     return { closed: true, exitPrice: fill, exitReason: 'SL_HIT' };
@@ -392,14 +390,16 @@ export function runWalkForwardBacktest(
         const entryCost = spread * 0.5 + slippage;
         const entryExec = roundPrice(rawOpen + dirSign * entryCost);
 
-        // Reject if gap open distorted setup beyond 40% of 150-pip SL
-        if (Math.abs(entryExec - sig.entryPrice) <= slDist * 0.4) {
-          const sl = roundPrice(entryExec - dirSign * slDist);
-          const tp1 = roundPrice(entryExec + dirSign * FIXED_TRADE_PIPS.TP1 * pipSize);
-          const tp2 = roundPrice(entryExec + dirSign * FIXED_TRADE_PIPS.TP2 * pipSize);
-          const tp3 = roundPrice(entryExec + dirSign * FIXED_TRADE_PIPS.TP3 * pipSize);
+        // Anchor dynamic <=150p SL & 2R/3R/4R targets from nextBar open
+        const tradeSlPips = Math.min(FIXED_TRADE_PIPS.SL, Math.max(20, Math.round(sig.slPips || FIXED_TRADE_PIPS.SL)));
+        const tradeSlDist = tradeSlPips * pipSize;
+        if (Math.abs(entryExec - sig.entryPrice) <= tradeSlDist * 0.4) {
+          const sl = roundPrice(entryExec - dirSign * tradeSlDist);
+          const tp1 = roundPrice(entryExec + dirSign * (sig.tp1Pips || tradeSlPips * 2) * pipSize);
+          const tp2 = roundPrice(entryExec + dirSign * (sig.tp2Pips || tradeSlPips * 3) * pipSize);
+          const tp3 = roundPrice(entryExec + dirSign * (sig.tp3Pips || tradeSlPips * 4) * pipSize);
           const riskUsd = Math.min(maxRiskUsd, Math.min(initialBalance, balance) * 0.01);
-          const units = riskUsd / (slDist + slippage);
+          const units = riskUsd / tradeSlDist;
 
           activePos = {
             side: sig.action,
@@ -478,19 +478,20 @@ export function runWalkForwardBacktest(
       const rawOpen = nextBar.open;
       const entryCost = spread * 0.5 + slippage;
       const entryExec = roundPrice(rawOpen + dirSign * entryCost);
-      if (Math.abs(entryExec - plan.entry) > slDist * 0.4) continue;
+      const planSlDist = plan.slPips * pipSize;
+      if (Math.abs(entryExec - plan.entry) > planSlDist * 0.4) continue;
 
       const riskUsd = Math.min(maxRiskUsd, Math.min(initialBalance, tr.balance) * 0.01);
-      const units = riskUsd / (slDist + slippage);
+      const units = riskUsd / planSlDist;
       tr.pos = {
         side: plan.direction,
         entryTime: nextBar.time,
         rawEntryPrice: rawOpen,
         entryPrice: entryExec,
-        stopLoss: roundPrice(entryExec - dirSign * slDist),
-        tp1: roundPrice(entryExec + dirSign * FIXED_TRADE_PIPS.TP1 * pipSize),
-        tp2: roundPrice(entryExec + dirSign * FIXED_TRADE_PIPS.TP2 * pipSize),
-        tp3: roundPrice(entryExec + dirSign * FIXED_TRADE_PIPS.TP3 * pipSize),
+        stopLoss: roundPrice(entryExec - dirSign * planSlDist),
+        tp1: roundPrice(entryExec + dirSign * plan.tp1Pips * pipSize),
+        tp2: roundPrice(entryExec + dirSign * plan.tp2Pips * pipSize),
+        tp3: roundPrice(entryExec + dirSign * plan.tp3Pips * pipSize),
         units,
         remainingUnits: units,
         riskUsd,

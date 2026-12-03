@@ -476,15 +476,19 @@ test('14. Backtesting has ZERO look-ahead bias (decisions at <= T invariant to f
   }
 });
 
-test('15. Fixed 150/300/450/600p geometry, instrument pip specs (XAU $0.10 & configurable BTC), and technical invalidation rejection', () => {
+test('15. Max 150p SL cap (<=150p + 2R/3R/4R), XAU $0.10 & default BTC $10/pip specs, and >150p rejection', () => {
   const baseTime = Date.UTC(2026, 10, 1, 0, 0, 0);
   const xauCandles = makeSyntheticCandles('XAUUSD', '15m', 80, 3650, baseTime);
   const btcCandles = makeSyntheticCandles('BTCUSD', '15m', 80, 58000, baseTime);
   const lastXau = xauCandles[xauCandles.length - 1];
   const lastBtc = btcCandles[btcCandles.length - 1];
 
-  // XAUUSD BUY: $0.10/pip -> SL = entry - 15.00, TP1 = +30.00, TP2 = +45.00, TP3 = +60.00
-  const xauBuy = analyzeRiskTargets({
+  // Default pip conventions: XAUUSD = $0.10/pip, BTCUSD = $10.00/pip
+  assert.equal(getInstrumentPipSpec('XAUUSD').pipSize, 0.1);
+  assert.equal(getInstrumentPipSpec('BTCUSD').pipSize, 10);
+
+  // XAUUSD BUY with tight 80p structural invalidation -> uses structural SL <= 150p & 2R/3R/4R targets
+  const xauBuyTight = analyzeRiskTargets({
     symbol: 'XAUUSD',
     candles: xauCandles,
     timeframe: '15m',
@@ -496,19 +500,50 @@ test('15. Fixed 150/300/450/600p geometry, instrument pip specs (XAU $0.10 & con
     pipSize: 0.1,
     spread: 0.35,
     slippage: 0.15,
-    invalidationHint: lastXau.close - 8, // fits cleanly inside 150p ($15) SL
+    invalidationHint: lastXau.close - 8, // 80p invalidation -> ~85p structural SL (< 150p)
     entryZoneHint: null,
     opposingClusters: [],
   });
-  assert.equal(xauBuy.confirmed, true);
-  const buyPlan = xauBuy.zones?.entryPlan;
-  assert.ok(buyPlan);
-  assert.equal(Number((buyPlan.entry - buyPlan.stopLoss).toFixed(2)), 15);
-  assert.equal(Number((buyPlan.tp1 - buyPlan.entry).toFixed(2)), 30);
-  assert.equal(Number((buyPlan.tp2 - buyPlan.entry).toFixed(2)), 45);
-  assert.equal(Number((buyPlan.tp3 - buyPlan.entry).toFixed(2)), 60);
+  assert.equal(xauBuyTight.confirmed, true);
+  const tightPlan = xauBuyTight.zones?.entryPlan;
+  assert.ok(tightPlan);
+  assert.ok(tightPlan.slPips > 35 && tightPlan.slPips <= 150);
+  assert.equal(tightPlan.tp1Pips, tightPlan.slPips * 2);
+  assert.equal(tightPlan.tp2Pips, tightPlan.slPips * 3);
+  assert.equal(tightPlan.tp3Pips, tightPlan.slPips * 4);
+  const tightSlDist = Number((tightPlan.entry - tightPlan.stopLoss).toFixed(2));
+  assert.ok(tightSlDist <= 15);
+  assert.equal(Number((tightPlan.tp1 - tightPlan.entry).toFixed(2)), Number((tightSlDist * 2).toFixed(2)));
+  assert.equal(Number((tightPlan.tp2 - tightPlan.entry).toFixed(2)), Number((tightSlDist * 3).toFixed(2)));
+  assert.equal(Number((tightPlan.tp3 - tightPlan.entry).toFixed(2)), Number((tightSlDist * 4).toFixed(2)));
 
-  // XAUUSD SELL rejects when structural invalidation requires > 150 pips (never force unsuitable stop!)
+  // XAUUSD BUY near 145p invalidation -> caps cleanly at 150p / 300p / 450p / 600p
+  const xauBuyMax = analyzeRiskTargets({
+    symbol: 'XAUUSD',
+    candles: xauCandles,
+    timeframe: '15m',
+    candidateDirection: 'BULLISH',
+    accountBalanceUsd: 100_000,
+    maxRiskUsd: 150,
+    riskPerTradePct: 1,
+    maxRiskPct: 2,
+    pipSize: 0.1,
+    spread: 0.35,
+    slippage: 0.15,
+    invalidationHint: lastXau.close - 14.35,
+    entryZoneHint: null,
+    opposingClusters: [],
+  });
+  assert.equal(xauBuyMax.confirmed, true);
+  const maxPlan = xauBuyMax.zones?.entryPlan;
+  assert.ok(maxPlan);
+  assert.equal(maxPlan.slPips, 150);
+  assert.equal(Number((maxPlan.entry - maxPlan.stopLoss).toFixed(2)), 15);
+  assert.equal(Number((maxPlan.tp1 - maxPlan.entry).toFixed(2)), 30);
+  assert.equal(Number((maxPlan.tp2 - maxPlan.entry).toFixed(2)), 45);
+  assert.equal(Number((maxPlan.tp3 - maxPlan.entry).toFixed(2)), 60);
+
+  // XAUUSD SELL rejects when structural invalidation requires > 150 pips (NEVER exceeds 150p!)
   const xauRejected = analyzeRiskTargets({
     symbol: 'XAUUSD',
     candles: xauCandles,
@@ -521,14 +556,14 @@ test('15. Fixed 150/300/450/600p geometry, instrument pip specs (XAU $0.10 & con
     pipSize: 0.1,
     spread: 0.35,
     slippage: 0.15,
-    invalidationHint: lastXau.close + 26, // 260 pips away > fixed 150p SL!
+    invalidationHint: lastXau.close + 26, // 260 pips away > 150p max SL!
     entryZoneHint: null,
     opposingClusters: [],
   });
   assert.equal(xauRejected.confirmed, false);
   assert.equal(xauRejected.zones?.entryPlan ?? null, null);
 
-  // BTCUSD SELL with configurable $2.00/pip specification
+  // BTCUSD SELL with configurable $2.00/pip specification -> structural SL <= 150p ($300)
   const btcSell = analyzeRiskTargets({
     symbol: 'BTCUSD',
     candles: btcCandles,
@@ -541,17 +576,19 @@ test('15. Fixed 150/300/450/600p geometry, instrument pip specs (XAU $0.10 & con
     pipSize: 2,
     spread: 4,
     slippage: 6,
-    invalidationHint: lastBtc.close + 220, // fits inside 150 * $2 = $300
+    invalidationHint: lastBtc.close + 220, // ~110-115p (< 150p max)
     entryZoneHint: null,
     opposingClusters: [],
   });
   assert.equal(btcSell.confirmed, true);
   const btcPlan = btcSell.zones?.entryPlan;
   assert.ok(btcPlan);
-  assert.equal(Number((btcPlan.stopLoss - btcPlan.entry).toFixed(2)), 300);
-  assert.equal(Number((btcPlan.entry - btcPlan.tp1).toFixed(2)), 600);
-  assert.equal(Number((btcPlan.entry - btcPlan.tp2).toFixed(2)), 900);
-  assert.equal(Number((btcPlan.entry - btcPlan.tp3).toFixed(2)), 1200);
+  assert.ok(btcPlan.slPips <= 150);
+  const btcSlDist = Number((btcPlan.stopLoss - btcPlan.entry).toFixed(2));
+  assert.ok(btcSlDist <= 300);
+  assert.equal(Number((btcPlan.entry - btcPlan.tp1).toFixed(2)), Number((btcSlDist * 2).toFixed(2)));
+  assert.equal(Number((btcPlan.entry - btcPlan.tp2).toFixed(2)), Number((btcSlDist * 3).toFixed(2)));
+  assert.equal(Number((btcPlan.entry - btcPlan.tp3).toFixed(2)), Number((btcSlDist * 4).toFixed(2)));
 });
 
 test('16. Risk protection: configurable TP1/TP2 close %, anti-martingale sizing, max daily loss & drawdown lockout', () => {
@@ -576,11 +613,14 @@ test('16. Risk protection: configurable TP1/TP2 close %, anti-martingale sizing,
   const barT = Date.now() - 3_600_000;
   const sig1 = makeConfirmedBuySignal('XAUUSD', barT, 3650, 0.1);
   sig1.riskAmountUsd = 1000; // deliberate high upstream suggestion -> must be capped at $100
+  sig1.slPips = 240; // deliberate excessive SL -> PaperTradeEngine must strictly cap <= 150p!
   sig1.positionUnits = 66.67;
 
   const t1 = engine.tryOpenTradeFromSignal('XAUUSD', sig1, 3650);
   assert.ok(t1);
   assert.ok(t1.riskAmountUsd <= 100.01);
+  assert.ok(t1.slPips <= 150);
+  assert.equal(Number((t1.entryPrice - t1.stopLoss).toFixed(2)), 15);
 
   // Trigger TP1 (+300p = 3680) -> closes 50% of units
   const t1Tp1 = engine.processMarketUpdate('XAUUSD', {
@@ -645,7 +685,7 @@ test('17. Walk-forward backtest executes 150/300/450/600p separately for XAUUSD 
   });
   const btcBt = runWalkForwardBacktest('BTCUSD', '15m', btc, {
     initialBalance: 100_000,
-    pipSize: 1.0,
+    pipSize: 10.0,
     tp1ClosePct: 40,
     tp2ClosePct: 35,
     maxRiskPerTradeUsd: 100,
@@ -656,6 +696,10 @@ test('17. Walk-forward backtest executes 150/300/450/600p separately for XAUUSD 
     assert.equal(r.tp1Pips, 300);
     assert.equal(r.tp2Pips, 450);
     assert.equal(r.tp3Pips, 600);
+    for (const tr of r.sampleTrades) {
+      const pips = Math.abs(tr.entryPrice - tr.stopLoss) / r.pipSize;
+      assert.ok(pips <= 150.01, `Trade SL exceeded 150p max: ${pips}`);
+    }
     assert.equal(typeof r.tp1HitRatePct, 'number');
     assert.equal(typeof r.tp2HitRatePct, 'number');
     assert.equal(typeof r.tp3HitRatePct, 'number');
@@ -664,7 +708,7 @@ test('17. Walk-forward backtest executes 150/300/450/600p separately for XAUUSD 
     assert.equal(typeof r.grossPnlBeforeCostsUsd, 'number');
   }
   assert.equal(xauBt.pipSize, 0.1);
-  assert.equal(btcBt.pipSize, 1.0);
+  assert.equal(btcBt.pipSize, 10.0);
 });
 
 test('Security: backend credential flags never leak secret values', () => {

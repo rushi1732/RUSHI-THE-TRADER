@@ -253,6 +253,10 @@ export function CandlestickChartPanel({
         activeTrade.positionUnits > 0
           ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)
           : 0;
+      const tradeSlPips = activeTrade.slPips || FIXED_TRADE_PIPS.SL;
+      const tradeTp1Pips = activeTrade.tp1Pips || tradeSlPips * 2;
+      const tradeTp2Pips = activeTrade.tp2Pips || tradeSlPips * 3;
+      const tradeTp3Pips = activeTrade.tp3Pips || tradeSlPips * 4;
       const lines: Array<{ price: number; color: string; title: string; style: LineStyle; width: 1 | 2 }> = [
         {
           price: activeTrade.entryPrice,
@@ -264,28 +268,28 @@ export function CandlestickChartPanel({
         {
           price: activeTrade.stopLoss,
           color: '#ef4444',
-          title: `STOP LOSS - ${FIXED_TRADE_PIPS.SL} PIPS ${formatPrice(activeTrade.stopLoss, symbol)}`,
+          title: `STOP LOSS - ${tradeSlPips} PIPS ${formatPrice(activeTrade.stopLoss, symbol)}`,
           style: LineStyle.Dashed,
           width: 2,
         },
         {
           price: activeTrade.tp1,
           color: activeTrade.tp1HitAt ? '#34d399' : '#10b981',
-          title: `TP1 - ${FIXED_TRADE_PIPS.TP1} PIPS${activeTrade.tp1HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp1, symbol)}`,
+          title: `TP1 +${tradeTp1Pips} PIPS${activeTrade.tp1HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp1, symbol)}`,
           style: LineStyle.Dotted,
           width: 1,
         },
         {
           price: activeTrade.tp2,
           color: activeTrade.tp2HitAt ? '#34d399' : '#10b981',
-          title: `TP2 - ${FIXED_TRADE_PIPS.TP2} PIPS${activeTrade.tp2HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp2, symbol)}`,
+          title: `TP2 +${tradeTp2Pips} PIPS${activeTrade.tp2HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp2, symbol)}`,
           style: LineStyle.Dotted,
           width: 1,
         },
         {
           price: activeTrade.tp3,
           color: '#10b981',
-          title: `TP3 - ${FIXED_TRADE_PIPS.TP3} PIPS${activeTrade.tp3HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp3, symbol)}`,
+          title: `TP3 +${tradeTp3Pips} PIPS${activeTrade.tp3HitAt ? ' [HIT]' : ''} ${formatPrice(activeTrade.tp3, symbol)}`,
           style: LineStyle.Dashed,
           width: 2,
         },
@@ -343,7 +347,11 @@ export function CandlestickChartPanel({
 
   const latestBar = hoverOhlc || candles[candles.length - 1] || null;
   const markPrice = quote?.mid ?? latestBar?.close ?? activeTrade?.entryPrice ?? null;
-  const pipSize = providerStatus.pipSpec.pipSize || (symbol === 'XAUUSD' ? 0.1 : 1.0);
+  const pipSize = providerStatus.pipSpec.pipSize || (symbol === 'XAUUSD' ? 0.1 : 10.0);
+  const tradeSlPips = activeTrade?.slPips || FIXED_TRADE_PIPS.SL;
+  const tradeTp1Pips = activeTrade?.tp1Pips || tradeSlPips * 2;
+  const tradeTp2Pips = activeTrade?.tp2Pips || tradeSlPips * 3;
+  const tradeTp3Pips = activeTrade?.tp3Pips || tradeSlPips * 4;
   const remPct =
     activeTrade && activeTrade.positionUnits > 0
       ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)
@@ -428,11 +436,11 @@ export function CandlestickChartPanel({
             )}
           </span>
           <span className="text-rose-400">
-            STOP LOSS - {FIXED_TRADE_PIPS.SL} PIPS {formatPrice(activeTrade.stopLoss, symbol)}
+            STOP LOSS - {tradeSlPips} PIPS {formatPrice(activeTrade.stopLoss, symbol)}
             {livePipsToLevel(activeTrade.stopLoss) !== null && ` (${livePipsToLevel(activeTrade.stopLoss)}p away)`}
           </span>
           <span className={activeTrade.tp1HitAt ? 'font-semibold text-emerald-300' : 'text-emerald-400'}>
-            TP1 - {FIXED_TRADE_PIPS.TP1} PIPS {formatPrice(activeTrade.tp1, symbol)}
+            TP1 +{tradeTp1Pips} PIPS {formatPrice(activeTrade.tp1, symbol)}
             {activeTrade.tp1HitAt
               ? ' [HIT]'
               : livePipsToLevel(activeTrade.tp1) !== null
@@ -440,7 +448,7 @@ export function CandlestickChartPanel({
                 : ''}
           </span>
           <span className={activeTrade.tp2HitAt ? 'font-semibold text-emerald-300' : 'text-emerald-400'}>
-            TP2 - {FIXED_TRADE_PIPS.TP2} PIPS {formatPrice(activeTrade.tp2, symbol)}
+            TP2 +{tradeTp2Pips} PIPS {formatPrice(activeTrade.tp2, symbol)}
             {activeTrade.tp2HitAt
               ? ' [HIT]'
               : livePipsToLevel(activeTrade.tp2) !== null
@@ -448,7 +456,7 @@ export function CandlestickChartPanel({
                 : ''}
           </span>
           <span className={activeTrade.tp3HitAt ? 'font-semibold text-emerald-300' : 'text-emerald-300'}>
-            TP3 - {FIXED_TRADE_PIPS.TP3} PIPS {formatPrice(activeTrade.tp3, symbol)}
+            TP3 +{tradeTp3Pips} PIPS {formatPrice(activeTrade.tp3, symbol)}
             {activeTrade.tp3HitAt
               ? ' [HIT]'
               : livePipsToLevel(activeTrade.tp3) !== null

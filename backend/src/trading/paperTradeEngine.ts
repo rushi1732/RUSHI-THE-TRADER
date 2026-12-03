@@ -252,7 +252,7 @@ export class PaperTradeEngine {
       return null;
     }
 
-    // 5. Anchor fixed 150 / 300 / 450 / 600 pips from unified live execution price
+    // 5. Anchor SL (strictly <= 150 pips max) & 2R / 3R / 4R targets from unified live execution price
     const entryPrice = roundPrice(
       Number.isFinite(currentExecutionPrice) && currentExecutionPrice > 0
         ? currentExecutionPrice
@@ -260,13 +260,17 @@ export class PaperTradeEngine {
     );
     const pipSize = signal.pipSize;
     const dirSign = signal.action === 'BUY' ? 1 : -1;
-    const slDist = FIXED_TRADE_PIPS.SL * pipSize;
+    const slPips = Math.min(FIXED_TRADE_PIPS.SL, Math.max(20, Math.round(signal.slPips || FIXED_TRADE_PIPS.SL)));
+    const tp1Pips = Math.min(FIXED_TRADE_PIPS.TP1, Math.max(slPips * 2, Math.round(signal.tp1Pips || slPips * 2)));
+    const tp2Pips = Math.min(FIXED_TRADE_PIPS.TP2, Math.max(slPips * 3, Math.round(signal.tp2Pips || slPips * 3)));
+    const tp3Pips = Math.min(FIXED_TRADE_PIPS.TP3, Math.max(slPips * 4, Math.round(signal.tp3Pips || slPips * 4)));
+    const slDist = slPips * pipSize;
     const stopLoss = roundPrice(entryPrice - dirSign * slDist);
-    const tp1 = roundPrice(entryPrice + dirSign * FIXED_TRADE_PIPS.TP1 * pipSize);
-    const tp2 = roundPrice(entryPrice + dirSign * FIXED_TRADE_PIPS.TP2 * pipSize);
-    const tp3 = roundPrice(entryPrice + dirSign * FIXED_TRADE_PIPS.TP3 * pipSize);
+    const tp1 = roundPrice(entryPrice + dirSign * tp1Pips * pipSize);
+    const tp2 = roundPrice(entryPrice + dirSign * tp2Pips * pipSize);
+    const tp3 = roundPrice(entryPrice + dirSign * tp3Pips * pipSize);
 
-    // Reject if live price slipped so far past planned SL that fixed 150p stop would violate signal's structural stop
+    // Reject if live price slipped so far against planned entry that SL protection would be compromised
     if (signal.action === 'BUY' && entryPrice < signal.entryPrice - slDist * 0.4) return null;
     if (signal.action === 'SELL' && entryPrice > signal.entryPrice + slDist * 0.4) return null;
 
@@ -306,10 +310,10 @@ export class PaperTradeEngine {
       tp2,
       tp3,
       pipSize,
-      slPips: FIXED_TRADE_PIPS.SL,
-      tp1Pips: FIXED_TRADE_PIPS.TP1,
-      tp2Pips: FIXED_TRADE_PIPS.TP2,
-      tp3Pips: FIXED_TRADE_PIPS.TP3,
+      slPips,
+      tp1Pips,
+      tp2Pips,
+      tp3Pips,
       tp1ClosePct: this.tp1ClosePct,
       tp2ClosePct: this.tp2ClosePct,
       remainingPct: 100,
@@ -359,9 +363,9 @@ export class PaperTradeEngine {
       price: entryPrice,
       realizedPnlUsd: 0,
       timestamp: now,
-      note: `Paper ${trade.side} opened @ ${entryPrice.toFixed(2)} | SL -150p (${stopLoss.toFixed(
+      note: `Paper ${trade.side} opened @ ${entryPrice.toFixed(2)} | SL -${slPips}p (${stopLoss.toFixed(
         2
-      )}) | TP1 +300p / TP2 +450p / TP3 +600p`,
+      )}) | TP1 +${tp1Pips}p / TP2 +${tp2Pips}p / TP3 +${tp3Pips}p`,
     };
     this.db.insertTradeEvent(event);
     this.db.insertLog('TRADE', symbol, 'PaperTradeEngine', event.note);
@@ -415,8 +419,8 @@ export class PaperTradeEngine {
         realizedPnlUsd: slPnl,
         timestamp: ts,
         note: gappedPastSl
-          ? `Gap Stop Loss (-150p spec) triggered conservatively @ ${fillPrice.toFixed(2)}`
-          : `Stop Loss (-150p) hit @ ${fillPrice.toFixed(2)}`,
+          ? `Gap Stop Loss (-${trade.slPips}p max spec) triggered conservatively @ ${fillPrice.toFixed(2)}`
+          : `Stop Loss (-${trade.slPips}p) hit @ ${fillPrice.toFixed(2)}`,
       };
       this.db.insertTradeEvent(slEvent);
       this.notifications.notifyTradeEvent(trade, 'SL_HIT', fillPrice);
@@ -455,7 +459,7 @@ export class PaperTradeEngine {
         price: trade.tp1,
         realizedPnlUsd: pnl1,
         timestamp: ts,
-        note: `TP1 (+300p / 2R) hit @ ${trade.tp1.toFixed(2)} (+$${pnl1.toFixed(
+        note: `TP1 (+${trade.tp1Pips}p / 2R) hit @ ${trade.tp1.toFixed(2)} (+$${pnl1.toFixed(
           2
         )}, ${pct1}% scaled; ${trade.remainingPct}% active)`,
       };
@@ -486,7 +490,7 @@ export class PaperTradeEngine {
         price: trade.tp2,
         realizedPnlUsd: pnl2,
         timestamp: ts,
-        note: `TP2 (+450p / 3R) hit @ ${trade.tp2.toFixed(2)} (+$${pnl2.toFixed(
+        note: `TP2 (+${trade.tp2Pips}p / 3R) hit @ ${trade.tp2.toFixed(2)} (+$${pnl2.toFixed(
           2
         )}, ${pct2}% scaled; ${trade.remainingPct}% runner active)`,
       };
@@ -518,7 +522,7 @@ export class PaperTradeEngine {
         price: trade.tp3,
         realizedPnlUsd: pnl3,
         timestamp: ts,
-        note: `TP3 (+600p / 4R) hit @ ${trade.tp3.toFixed(2)} (+$${pnl3.toFixed(2)})`,
+        note: `TP3 (+${trade.tp3Pips}p / 4R) hit @ ${trade.tp3.toFixed(2)} (+$${pnl3.toFixed(2)})`,
       };
       this.db.insertTradeEvent(tp3Event);
       this.notifications.notifyTradeEvent(trade, 'TP3_HIT', trade.tp3);
