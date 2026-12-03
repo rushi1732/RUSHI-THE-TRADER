@@ -126,6 +126,7 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     symbol,
     candles: execCandles,
     ltfCandles,
+    microCandles: closedCandlesByTf['1m'],
     timeframe: primaryTimeframe,
     candidateDirection,
     accountBalanceUsd,

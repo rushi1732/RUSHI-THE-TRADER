@@ -14,6 +14,7 @@ export interface RiskTargetInput {
   symbol: AssetSymbol;
   candles: Candle[];
   ltfCandles?: Candle[];
+  microCandles?: Candle[];
   timeframe: Timeframe;
   candidateDirection: Direction;
   accountBalanceUsd: number;
@@ -41,7 +42,7 @@ export interface RiskTargetInput {
  *   or is mismatched to current volatility / friction.
  */
 export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
-  const { symbol, candles, ltfCandles, timeframe, candidateDirection, accountBalanceUsd } = input;
+  const { symbol, candles, ltfCandles, microCandles, timeframe, candidateDirection, accountBalanceUsd } = input;
   const lastCandle = candles[candles.length - 1];
   const nowTs = lastCandle ? lastCandle.time : Date.now();
   const weight = 10;
@@ -84,6 +85,10 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
     ltfCandles && ltfCandles.length >= 15
       ? detectConfirmedSwings(ltfCandles, 2, 2)
       : { highs: [], lows: [] };
+  const microSwings =
+    microCandles && microCandles.length >= 15
+      ? detectConfirmedSwings(microCandles, 2, 2)
+      : { highs: [], lows: [] };
   const close = lastCandle.close;
   const side: 'BUY' | 'SELL' = candidateDirection === 'BULLISH' ? 'BUY' : 'SELL';
   const entry = roundPrice(side === 'BUY' ? close + input.spread * 0.5 : close - input.spread * 0.5);
@@ -112,17 +117,28 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
       for (const s of ltfSwings.lows.slice(-4)) {
         if (s.price < entry) rawCandidates.push(s.price);
       }
+      for (const s of microSwings.lows.slice(-4)) {
+        if (s.price < entry) rawCandidates.push(s.price);
+      }
       if (input.entryZoneHint && input.entryZoneHint.low < entry) {
         rawCandidates.push(input.entryZoneHint.low);
       }
-      const localMin = Math.min(...candles.slice(-8).map((c) => c.low));
-      if (localMin < entry) rawCandidates.push(localMin);
+      const localMin8 = Math.min(...candles.slice(-8).map((c) => c.low));
+      if (localMin8 < entry) rawCandidates.push(localMin8);
+      const localMin4 = Math.min(...candles.slice(-4).map((c) => c.low));
+      if (localMin4 < entry) rawCandidates.push(localMin4);
       if (ltfCandles && ltfCandles.length >= 6) {
-        const ltfMin = Math.min(...ltfCandles.slice(-10).map((c) => c.low));
-        if (ltfMin < entry) rawCandidates.push(ltfMin);
+        const ltfMin10 = Math.min(...ltfCandles.slice(-10).map((c) => c.low));
+        if (ltfMin10 < entry) rawCandidates.push(ltfMin10);
+        const ltfMin5 = Math.min(...ltfCandles.slice(-5).map((c) => c.low));
+        if (ltfMin5 < entry) rawCandidates.push(ltfMin5);
+      }
+      if (microCandles && microCandles.length >= 8) {
+        const microMin = Math.min(...microCandles.slice(-12).map((c) => c.low));
+        if (microMin < entry) rawCandidates.push(microMin);
       }
 
-      const meaningful = rawCandidates.filter((c) => entry - c >= Math.max(atr * 0.18, 10 * pipSize));
+      const meaningful = rawCandidates.filter((c) => entry - c >= Math.max(atr * 0.15, 10 * pipSize));
       const pool = meaningful.length > 0 ? meaningful : rawCandidates;
       const withinCap = pool.filter((c) => entry - c + slBuffer <= maxSlDist);
       structuralInvalidation =
@@ -138,17 +154,28 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
       for (const s of ltfSwings.highs.slice(-4)) {
         if (s.price > entry) rawCandidates.push(s.price);
       }
+      for (const s of microSwings.highs.slice(-4)) {
+        if (s.price > entry) rawCandidates.push(s.price);
+      }
       if (input.entryZoneHint && input.entryZoneHint.high > entry) {
         rawCandidates.push(input.entryZoneHint.high);
       }
-      const localMax = Math.max(...candles.slice(-8).map((c) => c.high));
-      if (localMax > entry) rawCandidates.push(localMax);
+      const localMax8 = Math.max(...candles.slice(-8).map((c) => c.high));
+      if (localMax8 > entry) rawCandidates.push(localMax8);
+      const localMax4 = Math.max(...candles.slice(-4).map((c) => c.high));
+      if (localMax4 > entry) rawCandidates.push(localMax4);
       if (ltfCandles && ltfCandles.length >= 6) {
-        const ltfMax = Math.max(...ltfCandles.slice(-10).map((c) => c.high));
-        if (ltfMax > entry) rawCandidates.push(ltfMax);
+        const ltfMax10 = Math.max(...ltfCandles.slice(-10).map((c) => c.high));
+        if (ltfMax10 > entry) rawCandidates.push(ltfMax10);
+        const ltfMax5 = Math.max(...ltfCandles.slice(-5).map((c) => c.high));
+        if (ltfMax5 > entry) rawCandidates.push(ltfMax5);
+      }
+      if (microCandles && microCandles.length >= 8) {
+        const microMax = Math.max(...microCandles.slice(-12).map((c) => c.high));
+        if (microMax > entry) rawCandidates.push(microMax);
       }
 
-      const meaningful = rawCandidates.filter((c) => c - entry >= Math.max(atr * 0.18, 10 * pipSize));
+      const meaningful = rawCandidates.filter((c) => c - entry >= Math.max(atr * 0.15, 10 * pipSize));
       const pool = meaningful.length > 0 ? meaningful : rawCandidates;
       const withinCap = pool.filter((c) => c - entry + slBuffer <= maxSlDist);
       structuralInvalidation =

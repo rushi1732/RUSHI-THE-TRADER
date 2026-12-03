@@ -187,7 +187,7 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     statusLabel = `CONFIRMED ${entryPlan.direction}`;
   } else if (!hasValidEntryZone) {
     statusLabel = 'WAITING FOR VALID ENTRY ZONE';
-  } else if (!riskStrategy.confirmed) {
+  } else if (!riskStrategy.confirmed && confluenceScore >= CONFLUENCE_THRESHOLD) {
     statusLabel = 'REJECTED — SL > 150P CAP';
   } else {
     statusLabel = 'WAITING FOR CONFIRMATION';
