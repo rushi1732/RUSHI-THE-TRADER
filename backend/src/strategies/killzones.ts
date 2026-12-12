@@ -13,16 +13,22 @@ interface ZonedParts {
   dateKey: string;
 }
 
+const ZONED_FORMATTERS = new Map<string, Intl.DateTimeFormat>();
+
 function getZoneParts(utcMs: number, timeZone: string): ZonedParts {
-  const fmt = new Intl.DateTimeFormat('en-CA', {
-    timeZone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false,
-  });
+  let fmt = ZONED_FORMATTERS.get(timeZone);
+  if (!fmt) {
+    fmt = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    });
+    ZONED_FORMATTERS.set(timeZone, fmt);
+  }
   const parts = fmt.formatToParts(new Date(utcMs));
   const get = (type: string) => parts.find((p) => p.type === type)?.value || '00';
   const hourNum = Number(get('hour')) % 24;

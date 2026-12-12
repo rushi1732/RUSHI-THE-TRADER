@@ -115,6 +115,8 @@ export interface BacktestOptions {
   tp1ClosePct?: number;
   tp2ClosePct?: number;
   maxRiskPerTradeUsd?: number;
+  /** Optional complete multi-timeframe dataset; strictly sliced causally by close timestamp <= barCloseTime */
+  candlesByTf?: Partial<Record<Timeframe, Candle[]>>;
 }
 
 /**
@@ -233,6 +235,26 @@ export function runWalkForwardBacktest(
   let maxDdPct = 0;
   let activePos: SimPosition | null = null;
   let lastSignalBar: number | null = null;
+  let lastSlExitBarIdx = -999;
+  const mtfCellCache = new Map<string, import('../../../shared/types.js').TimeframeMatrixCell>();
+
+  // Pre-sort optional full 7-TF closed series for O(log n) / causal slicing without look-ahead
+  const causalTfSeries: Record<Timeframe, Candle[]> = {
+    '1m': [],
+    '5m': [],
+    '15m': [],
+    '30m': [],
+    '1h': [],
+    '4h': [],
+    '1d': [],
+  };
+  if (opts.candlesByTf) {
+    for (const tfKey of ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const) {
+      causalTfSeries[tfKey] = (opts.candlesByTf[tfKey] || [])
+        .filter((c) => c.isClosed)
+        .sort((a, b) => a.time - b.time);
+    }
+  }
 
   let tp1HitCount = 0;
   let tp2HitCount = 0;
@@ -325,6 +347,9 @@ export function runWalkForwardBacktest(
           pnlUsd: pnl,
           rMultiple: rMult,
         });
+        if (step.exitReason === 'SL_HIT') {
+          lastSlExitBarIdx = i;
+        }
         activePos = null;
       }
     }
@@ -353,19 +378,62 @@ export function runWalkForwardBacktest(
       }
     }
 
-    const htfAgg = aggregateCandles(historySlice, '4h', barCloseTime).filter((c) => c.isClosed);
-    const h1Agg = aggregateCandles(historySlice, '1h', barCloseTime).filter((c) => c.isClosed);
-    const closedByTf: Record<Timeframe, Candle[]> = {
-      '1m': historySlice,
-      '5m': historySlice,
-      '15m': historySlice,
-      '30m': historySlice,
-      '1h': h1Agg.length >= 25 ? h1Agg : historySlice,
-      '4h': htfAgg.length >= 15 ? htfAgg : historySlice,
-      '1d': htfAgg.length >= 7 ? htfAgg : historySlice,
+    const sliceCausal = (tfKey: Timeframe): Candle[] => {
+      const src = causalTfSeries[tfKey];
+      if (src.length === 0) return [];
+      const tfStep = TIMEFRAME_MS[tfKey];
+      // Binary search for last bar whose close timestamp <= barCloseTime
+      let lo = 0;
+      let hi = src.length - 1;
+      let ans = -1;
+      while (lo <= hi) {
+        const mid = (lo + hi) >> 1;
+        if (src[mid].time + tfStep <= barCloseTime) {
+          ans = mid;
+          lo = mid + 1;
+        } else {
+          hi = mid - 1;
+        }
+      }
+      if (ans < 0) return [];
+      return src.slice(Math.max(0, ans - 219), ans + 1);
     };
 
-    if (!activePos) {
+    const m30Supplied = sliceCausal('30m');
+    const h1Supplied = sliceCausal('1h');
+    const h4Supplied = sliceCausal('4h');
+    const d1Supplied = sliceCausal('1d');
+    const m5Supplied = sliceCausal('5m');
+    const m1Supplied = sliceCausal('1m');
+
+    const m30Agg =
+      m30Supplied.length >= 25
+        ? m30Supplied
+        : aggregateCandles(historySlice, '30m', barCloseTime).filter((c) => c.isClosed);
+    const h1Agg =
+      h1Supplied.length >= 25
+        ? h1Supplied
+        : aggregateCandles(historySlice, '1h', barCloseTime).filter((c) => c.isClosed);
+    const h4Agg =
+      h4Supplied.length >= 20
+        ? h4Supplied
+        : aggregateCandles(historySlice, '4h', barCloseTime).filter((c) => c.isClosed);
+    const d1Agg =
+      d1Supplied.length >= 15
+        ? d1Supplied
+        : aggregateCandles(historySlice, '1d', barCloseTime).filter((c) => c.isClosed);
+
+    const closedByTf: Record<Timeframe, Candle[]> = {
+      '1m': m1Supplied.length >= 25 ? m1Supplied : historySlice,
+      '5m': m5Supplied.length >= 25 ? m5Supplied : historySlice,
+      '15m': timeframe === '15m' ? historySlice : sliceCausal('15m').length >= 25 ? sliceCausal('15m') : historySlice,
+      '30m': m30Agg.length >= 25 ? m30Agg : historySlice,
+      '1h': h1Agg.length >= 25 ? h1Agg : historySlice,
+      '4h': h4Agg.length >= 15 ? h4Agg : h1Agg.length >= 15 ? h1Agg : historySlice,
+      '1d': d1Agg.length >= 15 ? d1Agg : h4Agg.length >= 7 ? h4Agg : historySlice,
+    };
+
+    if (!activePos && i - lastSlExitBarIdx >= 2) {
       const sig = evaluateConfluence({
         symbol,
         closedCandlesByTf: closedByTf,
@@ -375,6 +443,7 @@ export function runWalkForwardBacktest(
         spread,
         slippage,
         lastEmittedSignalBarTime: lastSignalBar,
+        mtfCellCache,
       });
 
       if (

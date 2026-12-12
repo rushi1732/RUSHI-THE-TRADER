@@ -1,10 +1,12 @@
 import { Check, Compass, Flame, Minus } from 'lucide-react';
-import type { ConfluenceSignal, LiquidityCluster } from '../../../shared/types';
+import { SUPPORTED_TIMEFRAMES, type ConfluenceSignal, type LiquidityCluster } from '../../../shared/types';
 import { formatPrice, formatShortTime } from '../utils/format';
 
 interface StrategyGridProps {
   signal: ConfluenceSignal;
 }
+
+const MATRIX_TFS = [...SUPPORTED_TIMEFRAMES].reverse(); // 1d -> 4h -> 1h -> 30m -> 15m -> 5m -> 1m
 
 export function StrategyGrid({ signal }: StrategyGridProps) {
   const heatmapStrategy = signal.strategies.find((s) => s.id === 'liquidity_heatmap');
@@ -26,12 +28,13 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
 
       {/* Institutional Strategy Matrix Table */}
       <div className="overflow-x-auto">
-        <table className="w-full min-w-[720px] border-collapse text-left text-xs">
+        <table className="w-full min-w-[760px] border-collapse text-left text-xs">
           <thead>
             <tr className="border-b border-[#1c283d] bg-[#080d17] text-[10px] uppercase tracking-wider text-slate-400">
               <th className="px-4 py-2.5 font-semibold">Strategy Module</th>
               <th className="px-3 py-2.5 font-semibold">Direction</th>
               <th className="px-3 py-2.5 font-semibold">Status</th>
+              <th className="px-3 py-2.5 font-semibold">7-TF Matrix (1D–1M)</th>
               <th className="px-3 py-2.5 font-semibold text-right">Weight / Score</th>
               <th className="px-3 py-2.5 font-semibold">TF / Time</th>
               <th className="px-4 py-2.5 font-semibold">Evidence</th>
@@ -65,6 +68,34 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
                       </span>
                     )}
                   </td>
+                  <td className="px-3 py-2.5">
+                    <div className="flex flex-wrap gap-1">
+                      {MATRIX_TFS.map((tf) => {
+                        const cellVote = signal.timeframeMatrix?.[tf]?.strategiesSummary?.[strat.id];
+                        const voteDir = cellVote?.direction ?? 'NEUTRAL';
+                        const isConf = Boolean(cellVote?.confirmed);
+                        const pillCls =
+                          voteDir === 'BULLISH'
+                            ? isConf
+                              ? 'border-emerald-400/70 bg-emerald-500/25 text-emerald-200 font-bold'
+                              : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300/80'
+                            : voteDir === 'BEARISH'
+                              ? isConf
+                                ? 'border-rose-400/70 bg-rose-500/25 text-rose-200 font-bold'
+                                : 'border-rose-500/30 bg-rose-500/10 text-rose-300/80'
+                              : 'border-[#1d2a42] bg-[#080d17] text-slate-500';
+                        return (
+                          <span
+                            key={tf}
+                            className={`border px-1 py-0.5 text-[9px] uppercase ${pillCls}`}
+                            title={`${strat.name} on ${tf.toUpperCase()}: ${voteDir}${isConf ? ' (Confirmed)' : ''}`}
+                          >
+                            {tf}
+                          </span>
+                        );
+                      })}
+                    </div>
+                  </td>
                   <td className="font-mono-num px-3 py-2.5 text-right text-slate-200">
                     <span className="font-semibold text-[#e9c273]">{strat.scoreContribution}</span>
                     <span className="text-slate-500"> / {strat.weight}</span>
@@ -86,7 +117,7 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
             })}
             {signal.strategies.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-6 text-center text-xs text-slate-400">
+                <td colSpan={7} className="px-4 py-6 text-center text-xs text-slate-400">
                   Awaiting sufficient closed candles to evaluate all 8 institutional strategies...
                 </td>
               </tr>

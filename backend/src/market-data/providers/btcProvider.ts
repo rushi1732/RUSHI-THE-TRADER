@@ -235,30 +235,38 @@ export class BtcProvider {
 
   async fetchHistoricalBundle(fastMode = false): Promise<Partial<Record<Timeframe, Candle[]>>> {
     const batchCount = fastMode ? 1 : 2;
-    const [m1, m5, m15, h1, d1] = await Promise.all([
+    // Fetch native intervals cleanly (30m & 4h fetched natively from Binance/Kraken when Coinbase lacks them,
+    // giving 350-500 full higher-timeframe candles across all 7 timeframes).
+    const [m1, m5, m15, m30, h1, h4, d1] = await Promise.all([
       this.fetchHistoricalSingle('1m', batchCount),
       this.fetchHistoricalSingle('5m', batchCount),
       this.fetchHistoricalSingle('15m', batchCount),
+      this.fetchHistoricalSingle('30m', 1),
       this.fetchHistoricalSingle('1h', batchCount),
+      this.fetchHistoricalSingle('4h', 1),
       this.fetchHistoricalSingle('1d', batchCount),
     ]);
     return {
       '1m': m1,
       '5m': m5,
       '15m': m15,
-      '30m': aggregateCandles(m15, '30m'),
+      '30m': m30.length >= 40 ? m30 : aggregateCandles(m15, '30m'),
       '1h': h1,
-      '4h': aggregateCandles(h1, '4h'),
+      '4h': h4.length >= 40 ? h4 : aggregateCandles(h1, '4h'),
       '1d': d1,
     };
   }
 
   async fetchHistorical(timeframe: Timeframe): Promise<Candle[]> {
     if (timeframe === '30m') {
+      const m30 = await this.fetchHistoricalSingle('30m', 1);
+      if (m30.length >= 40) return m30;
       const m15 = await this.fetchHistoricalSingle('15m', 2);
       if (m15.length > 0) return aggregateCandles(m15, '30m');
     }
     if (timeframe === '4h') {
+      const h4 = await this.fetchHistoricalSingle('4h', 1);
+      if (h4.length >= 40) return h4;
       const h1 = await this.fetchHistoricalSingle('1h', 2);
       if (h1.length > 0) return aggregateCandles(h1, '4h');
     }
@@ -275,11 +283,23 @@ export class BtcProvider {
     };
     const gran = granMap[timeframe];
     if (gran) {
-      const cb = await this.fetchCoinbaseCandles(gran, timeframe, batchCount);
+      // Request 1 primary batch from Coinbase to avoid 429 bursts, and supplement via Binance 500 bars if shorter
+      const cb = await this.fetchCoinbaseCandles(gran, timeframe, 1);
+      if (cb.length >= 250) return cb;
+      if (batchCount > 1 && cb.length > 0) {
+        const bn = await this.fetchBinanceKlines(timeframe, 500);
+        if (bn.length > cb.length) return bn;
+        return cb;
+      }
       if (cb.length > 0) return cb;
     }
 
-    // Fallback: Binance Klines
+    const binanceBars = await this.fetchBinanceKlines(timeframe, 500);
+    if (binanceBars.length > 0) return binanceBars;
+    return this.fetchKrakenOhlc(timeframe);
+  }
+
+  private async fetchBinanceKlines(timeframe: Timeframe, limit = 500): Promise<Candle[]> {
     const binanceInterval: Record<Timeframe, string> = {
       '1m': '1m',
       '5m': '5m',
@@ -291,7 +311,7 @@ export class BtcProvider {
     };
     try {
       const res = await fetch(
-        `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${binanceInterval[timeframe]}&limit=350`,
+        `https://api.binance.com/api/v3/klines?symbol=BTCUSDT&interval=${binanceInterval[timeframe]}&limit=${limit}`,
         { signal: AbortSignal.timeout(5000) }
       );
       if (res.status === 429) {
@@ -311,6 +331,43 @@ export class BtcProvider {
         volume: Number(r[5]),
         isClosed: false,
         source: 'Binance BTCUSDT',
+      }));
+    } catch {
+      return [];
+    }
+  }
+
+  private async fetchKrakenOhlc(timeframe: Timeframe): Promise<Candle[]> {
+    const intervalMap: Record<Timeframe, number> = {
+      '1m': 1,
+      '5m': 5,
+      '15m': 15,
+      '30m': 30,
+      '1h': 60,
+      '4h': 240,
+      '1d': 1440,
+    };
+    try {
+      const res = await fetch(
+        `https://api.kraken.com/0/public/OHLC?pair=XBTUSD&interval=${intervalMap[timeframe]}`,
+        { signal: AbortSignal.timeout(5000) }
+      );
+      if (!res.ok) return [];
+      const j = (await res.json()) as {
+        result?: { XXBTZUSD?: Array<[number, string, string, string, string, string, string, number]> };
+      };
+      const rows = j.result?.XXBTZUSD || [];
+      return rows.map((r) => ({
+        symbol: 'BTCUSD' as const,
+        timeframe,
+        time: r[0] * 1000,
+        open: Number(r[1]),
+        high: Number(r[2]),
+        low: Number(r[3]),
+        close: Number(r[4]),
+        volume: Number(r[6]),
+        isClosed: false,
+        source: 'Kraken OHLC XBTUSD',
       }));
     } catch {
       return [];

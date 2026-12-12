@@ -78,25 +78,38 @@ export function analyzeFibonacciOte(candles: Candle[], timeframe: Timeframe): St
   let confirmed = false;
   const evidence: string[] = [];
 
+  const fibRange = Math.max(lastCandle.high - lastCandle.low, 1e-6);
+  const fibLowerWick = Math.min(lastCandle.open, lastCandle.close) - lastCandle.low;
+  const fibUpperWick = lastCandle.high - Math.max(lastCandle.open, lastCandle.close);
+  const fibClosePos = (lastCandle.close - lastCandle.low) / fibRange;
+  const bullRejection =
+    lastCandle.close > lastCandle.open || (fibLowerWick / fibRange >= 0.35 && fibClosePos >= 0.45);
+  const bearRejection =
+    lastCandle.close < lastCandle.open || (fibUpperWick / fibRange >= 0.35 && fibClosePos <= 0.55);
+
   if (impulseIsBullish && inDiscount && price > sl.price) {
     direction = 'BULLISH';
-    confirmed = inOtePocket;
+    confirmed = inOtePocket && bullRejection;
     evidence.push(
       confirmed
-        ? `Price inside Bullish ICT OTE pocket (${roundPrice(oteLow)} – ${roundPrice(oteHigh)}, 0.705 @ ${roundPrice(
+        ? `Closed bullish rejection in Bullish ICT OTE (${roundPrice(oteLow)} – ${roundPrice(oteHigh)}, 0.705 @ ${roundPrice(
             level705
-          )}) in Discount`
-        : `Bullish Discount zone active; OTE pocket sits at ${roundPrice(oteLow)} – ${roundPrice(oteHigh)}`
+          )})`
+        : inOtePocket
+          ? `Price inside Bullish OTE pocket (${roundPrice(oteLow)} – ${roundPrice(oteHigh)}); awaiting bullish reaction close`
+          : `Bullish Discount zone active; OTE pocket sits at ${roundPrice(oteLow)} – ${roundPrice(oteHigh)}`
     );
   } else if (!impulseIsBullish && inPremium && price < sh.price) {
     direction = 'BEARISH';
-    confirmed = inOtePocket;
+    confirmed = inOtePocket && bearRejection;
     evidence.push(
       confirmed
-        ? `Price inside Bearish ICT OTE pocket (${roundPrice(oteLow)} – ${roundPrice(oteHigh)}, 0.705 @ ${roundPrice(
+        ? `Closed bearish rejection in Bearish ICT OTE (${roundPrice(oteLow)} – ${roundPrice(oteHigh)}, 0.705 @ ${roundPrice(
             level705
-          )}) in Premium`
-        : `Bearish Premium zone active; OTE pocket sits at ${roundPrice(oteLow)} – ${roundPrice(oteHigh)}`
+          )})`
+        : inOtePocket
+          ? `Price inside Bearish OTE pocket (${roundPrice(oteLow)} – ${roundPrice(oteHigh)}); awaiting bearish reaction close`
+          : `Bearish Premium zone active; OTE pocket sits at ${roundPrice(oteLow)} – ${roundPrice(oteHigh)}`
     );
   } else {
     evidence.push(

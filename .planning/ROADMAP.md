@@ -10,6 +10,7 @@
 | 4. Institutional Terminal UI & Charts | 1/1 | Complete | 2026-12-03 |
 | 5. Acceptance Tests & Browser Audit | 1/1 | Complete | 2026-12-03 |
 | 6. Fixed SL (150p) & Multi-Target (300/450/600p) Engine | 1/1 | Complete | 2026-12-03 |
+| 7. All-7-Timeframe (1D–1M) 8-Strategy Consensus & SL Reduction | 1/1 | Complete | 2026-12-12 |
 
 ### Phase 6: Fixed SL (150 Pips) & Multi-Target (300/450/600 Pips) Engine
 **Goal**: Enforce fixed 150-pip SL (1R) and 300/450/600-pip TP1/TP2/TP3 (2R/3R/4R) with instrument-specific pip definitions, structural SL compatibility validation, daily loss & drawdown caps, enhanced chart overlays, and TP1/TP2/TP3/SL backtest hit rates.
@@ -20,3 +21,13 @@
   2. Structural invalidation SL is capped strictly at <= 150 pips (1R, never > 150p) with 2R/3R/4R multi-targets; setups requiring > 150p SL are rejected.
   3. Charts show ENTRY, STOP LOSS - 150 PIPS, TP1 - 300 PIPS, TP2 - 450 PIPS, TP3 - 600 PIPS with exact price, pip distance, target hit status, and remaining position percentage.
   4. Backtester reports TP1, TP2, TP3, and SL hit rates net of spread & slippage separately for XAUUSD and BTCUSD.
+
+### Phase 7: All-7-Timeframe (1D–1M) 8-Strategy Consensus & SL Reduction
+**Goal**: Run all 8 institutional strategies coherently across all 7 timeframes (`1d, 4h, 1h, 30m, 15m, 5m, 1m`), eliminate counter-trend `1d/4h` traps and premature tight-SL whipsaws, deliver causal multi-TF walk-forward backtests, and surface the live 7-TF strategy consensus matrix in the terminal UI.
+**Depends on**: Phase 6
+**Requirements**: MTF-01, MTF-02, MTF-03, UI-02
+**Success Criteria**:
+  1. `timeframeMatrix` evaluates all 8 strategy IDs across all 7 timeframes (`1d`–`1m`) without future-bar leakage.
+  2. Counter-macro setups opposing strong `1d`/`4h` structure, overextended ATR chases (>1.7x ATR), unconfirmed OB/FVG/OTE bounces, and `<0.75R` opposing liquidity walls are rejected cleanly.
+  3. Sub-10p noise hints fall back cleanly to valid structural swings within `[50p/60p, 150p]` cap, while `BtcProvider` supplies 300–500 native bars across all 7 timeframes and `XauProvider` sanitizes flat weekend daily bars.
+  4. Confluence panel and Strategy Grid render the 7-TF matrix transparently with zero console/page errors or responsive horizontal overflow across `320px`–`1920px`.

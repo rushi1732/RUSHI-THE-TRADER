@@ -70,17 +70,40 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const entryPlan = riskStrategy.zones?.entryPlan || null;
   const pipSize = providerStatus.pipSpec.pipSize;
 
+  const allTfs = ['1d', '4h', '1h', '30m', '15m', '5m', '1m'] as const;
+  const alignedTfs = allTfs.filter(
+    (tf) => candidateDirection !== 'NEUTRAL' && mtf.tfMatrix[tf].direction === candidateDirection
+  );
+  const opposingTfs = allTfs.filter(
+    (tf) =>
+      candidateDirection !== 'NEUTRAL' &&
+      mtf.tfMatrix[tf].direction !== 'NEUTRAL' &&
+      mtf.tfMatrix[tf].direction !== candidateDirection
+  );
+  const notOverextended =
+    candidateDirection === 'BULLISH'
+      ? !mtf.isOverextendedBuy
+      : candidateDirection === 'BEARISH'
+        ? !mtf.isOverextendedSell
+        : false;
+
   const hasValidEntryZone =
     candidateDirection !== 'NEUTRAL' &&
+    notOverextended &&
     ((obStrategy.direction === candidateDirection && obStrategy.confirmed) ||
       (fibStrategy.direction === candidateDirection && fibStrategy.confirmed) ||
-      (sweepStrategy.direction === candidateDirection && sweepStrategy.confirmed));
+      (sweepStrategy.direction === candidateDirection && sweepStrategy.confirmed) ||
+      (mtf.execEmaTrend === candidateDirection &&
+        mtf.mtfSetup === candidateDirection &&
+        (obStrategy.direction === candidateDirection || fibStrategy.direction === candidateDirection)));
 
   const structureConfirmed =
     candidateDirection !== 'NEUTRAL' &&
     smcRegime !== 'CONSOLIDATION' &&
-    smcStrategy.direction === candidateDirection &&
-    smcStrategy.confirmed;
+    ((smcStrategy.direction === candidateDirection && smcStrategy.confirmed) ||
+      (smcStrategy.direction === candidateDirection &&
+        mtf.htfBias === candidateDirection &&
+        mtf.execEmaTrend === candidateDirection));
 
   const liquidityConfirmed =
     candidateDirection !== 'NEUTRAL' &&
@@ -90,13 +113,38 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const hasConfirmedTrigger =
     candidateDirection !== 'NEUTRAL' &&
     alignedConfirmedCount >= 3 &&
-    (mtf.ltfTrigger === candidateDirection ||
-      (sweepStrategy.direction === candidateDirection && sweepStrategy.confirmed));
+    mtf.ltfTrigger === candidateDirection;
+
+  // Hard anti-counter-trend protection across all 7 TFs:
+  // Never oppose strong 1d or 4h trend unless multi-timeframe reversal consensus (>=5/7 TFs + 4h aligned) confirms;
+  // Require >= 4 of 7 TFs aligned with low opposing conflict.
+  const cell1d = mtf.tfMatrix['1d'];
+  const cell4h = mtf.tfMatrix['4h'];
+  const opposingDir: Direction =
+    candidateDirection === 'BULLISH' ? 'BEARISH' : candidateDirection === 'BEARISH' ? 'BULLISH' : 'NEUTRAL';
+  const strongOpposingDaily =
+    candidateDirection !== 'NEUTRAL' &&
+    cell1d.direction === opposingDir &&
+    Math.abs(cell1d.score) >= 30;
+  const strongOpposing4h =
+    candidateDirection !== 'NEUTRAL' &&
+    cell4h.direction === opposingDir &&
+    Math.abs(cell4h.score) >= 22;
+
+  const noMacroCounterTrend =
+    candidateDirection !== 'NEUTRAL' &&
+    !strongOpposing4h &&
+    !strongOpposingDaily &&
+    (mtf.macroBias === candidateDirection || mtf.macroBias === 'NEUTRAL');
 
   const noHtfConflict =
-    candidateDirection !== 'NEUTRAL' &&
-    (mtf.htfBias === candidateDirection || mtf.htfBias === 'NEUTRAL') &&
-    opposingConfirmedScore <= 18;
+    noMacroCounterTrend &&
+    (mtf.htfBias === candidateDirection ||
+      (mtf.htfBias === 'NEUTRAL' && mtf.mtfSetup === candidateDirection && alignedTfs.length >= 4)) &&
+    mtf.mtfSetup === candidateDirection &&
+    alignedTfs.length >= 4 &&
+    opposingTfs.length <= 2 &&
+    opposingConfirmedScore <= 14;
 
   const riskProtectionOk =
     !riskProtection || (!riskProtection.dailyLossLocked && !riskProtection.drawdownLocked);
@@ -113,21 +161,21 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
         : providerStatus.entryBlockedReason || 'Data disconnected or delayed',
     },
     {
-      name: '8-Strategy Confluence Threshold',
+      name: '7-TF & 8-Strategy Confluence Threshold',
       passed: confluenceScore >= CONFLUENCE_THRESHOLD,
-      detail: `${confluenceScore}/100 (minimum ${CONFLUENCE_THRESHOLD} required)`,
+      detail: `${confluenceScore}/100 (min ${CONFLUENCE_THRESHOLD}; ${alignedTfs.length}/7 TFs aligned: ${alignedTfs.join(',') || 'none'})`,
     },
     {
-      name: 'Multi-Timeframe Alignment',
+      name: '7-Timeframe Macro & HTF Alignment (1D–1M)',
       passed: noHtfConflict,
-      detail: `HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}, Candidate=${candidateDirection}, Opposing=${opposingConfirmedScore}`,
+      detail: `Macro(1D/4H)=${mtf.macroBias}, HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}, Aligned=${alignedTfs.length}/7, Opposing=${opposingTfs.length}`,
     },
     {
       name: 'Market Structure Confirmation',
       passed: structureConfirmed,
       detail: structureConfirmed
-        ? `${smcRegime.replace(/_/g, ' ')} confirmed`
-        : `Structure ${smcRegime.replace(/_/g, ' ')} not confirmed in ${candidateDirection} direction`,
+        ? `${smcRegime.replace(/_/g, ' ')} + EMA trend confirmed`
+        : `Structure ${smcRegime.replace(/_/g, ' ')} / EMA trend not confirmed in ${candidateDirection} direction`,
     },
     {
       name: 'Liquidity Conditions',
@@ -139,14 +187,16 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     {
       name: 'Valid Institutional Entry Zone',
       passed: hasValidEntryZone,
-      detail: hasValidEntryZone
-        ? 'Price inside aligned OB/FVG, OTE pocket, or Turtle Soup sweep reclaim'
-        : 'Price has not reached a confirmed OB/FVG/OTE entry zone',
+      detail: !notOverextended
+        ? `Price overextended >1.7x ATR from EMA20 (${candidateDirection}); awaiting pullback`
+        : hasValidEntryZone
+          ? 'Price inside aligned OB/FVG, OTE pocket, pullback zone, or Turtle Soup sweep reclaim'
+          : 'Price has not reached a confirmed OB/FVG/OTE entry zone',
     },
     {
-      name: 'Closed-Candle Trigger Closure',
+      name: 'Closed-Candle LTF Trigger Closure (5M/1M)',
       passed: hasConfirmedTrigger,
-      detail: `Confirmed aligned strategies: ${alignedConfirmedCount}/8, LTF trigger: ${mtf.ltfTrigger}`,
+      detail: `Confirmed strategies: ${alignedConfirmedCount}/8, LTF close trigger: ${mtf.ltfTrigger}`,
     },
     {
       name: 'Max 150p SL & 1:2/1:3/1:4 R:R Compatibility',
@@ -208,6 +258,8 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     htfBias: mtf.htfBias,
     mtfSetup: mtf.mtfSetup,
     ltfTrigger: mtf.ltfTrigger,
+    timeframeMatrix: mtf.tfMatrix,
+    alignedTimeframes: alignedTfs,
     marketStructure: smcRegime,
     activeSession,
     inKillzone,

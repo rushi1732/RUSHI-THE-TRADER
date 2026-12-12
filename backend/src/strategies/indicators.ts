@@ -134,6 +134,23 @@ export function latestAtr(candles: Candle[], period = 14): number {
   return series.length > 0 ? Math.max(series[series.length - 1], 1e-6) : 1;
 }
 
+/**
+ * Pure causal EMA series on closed candle closes.
+ * Never references future bars beyond index i.
+ */
+export function computeEmaSeries(candles: Candle[], period: number): number[] {
+  const n = candles.length;
+  const ema = new Array<number>(n).fill(0);
+  if (n === 0) return ema;
+
+  const k = 2 / (Math.max(1, period) + 1);
+  ema[0] = candles[0].close;
+  for (let i = 1; i < n; i++) {
+    ema[i] = candles[i].close * k + ema[i - 1] * (1 - k);
+  }
+  return ema;
+}
+
 export function roundPrice(price: number, decimals = 2): number {
   const factor = 10 ** decimals;
   return Math.round(price * factor) / factor;

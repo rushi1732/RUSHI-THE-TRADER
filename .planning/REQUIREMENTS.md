@@ -44,6 +44,7 @@
 | CHART-01, UI-01 | Phase 4 | Complete |
 | Acceptance Verification & E2E Visual Audit | Phase 5 | Complete |
 | PIP-01, PIP-02, VAL-01, MGMT-01, CHART-02, RISK-01, BT-02 | Phase 6 | Complete |
+| MTF-01, MTF-02, MTF-03, UI-02 | Phase 7 | Complete |
 
 ### Phase 6: Fixed SL & Multi-Target Engine Requirements
 - [x] **PIP-01**: Hard 150-pip maximum SL ceiling (`<= 150p` / `1R`, never exceeding 150p) with `2R / 3R / 4R` multi-targets (up to `300 / 450 / 600` pips) across signal engine, paper trades, and backtester.
@@ -54,6 +55,12 @@
 - [x] **RISK-01**: Configurable max risk per trade, daily loss lockout, max drawdown lockout, anti-martingale sizing, and stale-data entry block.
 - [x] **BT-02**: Independent XAUUSD & BTCUSD 150/300/450/600p backtesting reporting TP1/TP2/TP3/SL hit rates, average R, profit factor, max drawdown, gross vs friction vs net P&L.
 
+### Phase 7: All-7-Timeframe (1D–1M) 8-Strategy Consensus & Anti-SL Protection
+- [x] **MTF-01**: Evaluate all 8 strategies across all 7 timeframes (`1d, 4h, 1h, 30m, 15m, 5m, 1m`) using strictly closed bars and causal slicing in both live evaluation and historical walk-forward backtests.
+- [x] **MTF-02**: Require `>= 4/7` TF consensus, `1d/4h` macro trend protection, closed-candle rejection in OB/FVG, Fib OTE, and Liquidity Sweeps, and overextension guardrails (>1.7x ATR from EMA20).
+- [x] **MTF-03**: Enforce volatility-calibrated structural stops (`>= 60p` XAU / `>= 50p` BTC, `<= 150p` max cap), noise-hint fallback recovery, `<0.75R` opposing liquidity cluster filter, and `BTC` 500-bar native `30m`/`4h` + `XAU` weekend `1d` bar sanitization.
+- [x] **UI-02**: Display live `All-7 Timeframe Consensus (1D – 1M)` strip and per-strategy `7-TF Matrix` alignment pills in Confluence Engine and Eight Strategy Matrix views.
+
 ---
 *Requirements defined: 2026-12-03*
-*Last updated: 2026-12-03 after Phase 6 verification*
+*Last updated: 2026-12-12 after Phase 7 verification*

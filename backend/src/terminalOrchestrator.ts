@@ -120,12 +120,21 @@ export class TerminalOrchestrator {
     }
   }
 
+  private collectClosedCandlesByTf(symbol: AssetSymbol, limit = 600): Record<Timeframe, Candle[]> {
+    const out = {} as Record<Timeframe, Candle[]>;
+    for (const tf of SUPPORTED_TIMEFRAMES) {
+      out[tf] = this.marketData.getClosedCandles(symbol, tf, limit);
+    }
+    return out;
+  }
+
   private runStartupBacktestsAndArm(fastMode = false): void {
     // Requirement #12: Run historical backtesting validation BEFORE enabling live paper signals
-    const limit = fastMode ? 160 : 450;
+    const limit = fastMode ? 180 : 450;
     const riskState = this.paperEngine.getRiskProtectionState();
     for (const symbol of SUPPORTED_ASSETS) {
-      const candles15m = this.marketData.getClosedCandles(symbol, '15m', limit);
+      const allByTf = this.collectClosedCandlesByTf(symbol, 600);
+      const candles15m = allByTf['15m'].slice(-limit);
       const pipSpec = this.marketData.getProviderStatus(symbol).pipSpec;
       const report = runWalkForwardBacktest(symbol, '15m', candles15m, {
         initialBalance: config.paperInitialBalanceUsd,
@@ -133,6 +142,7 @@ export class TerminalOrchestrator {
         tp1ClosePct: riskState.tp1ClosePct,
         tp2ClosePct: riskState.tp2ClosePct,
         maxRiskPerTradeUsd: riskState.maxRiskPerTradeUsd,
+        candlesByTf: allByTf,
       });
       this.db.saveBacktest(report);
       this.backtestValidated[symbol] = true;
@@ -295,7 +305,7 @@ export class TerminalOrchestrator {
     if (!active) {
       if (allowNewEntry && this.backtestValidated[symbol] && providerStatus.entryAllowed && quote) {
         if (chosenSignal.action === 'WAITING') {
-          for (const altTf of ['15m', '5m', '30m', '1h'] as const) {
+          for (const altTf of ['15m', '30m', '1h', '5m'] as const) {
             if (altTf === primaryTf) continue;
             const altSig = evaluateConfluence({
               symbol,
@@ -383,7 +393,8 @@ export class TerminalOrchestrator {
   }
 
   runManualBacktest(symbol: AssetSymbol, timeframe: Timeframe): BacktestReport {
-    const candles = this.marketData.getClosedCandles(symbol, timeframe, 600);
+    const allByTf = this.collectClosedCandlesByTf(symbol, 600);
+    const candles = allByTf[timeframe];
     const riskState = this.paperEngine.getRiskProtectionState();
     const pipSpec = this.marketData.getProviderStatus(symbol).pipSpec;
     const report = runWalkForwardBacktest(symbol, timeframe, candles, {
@@ -392,6 +403,7 @@ export class TerminalOrchestrator {
       tp1ClosePct: riskState.tp1ClosePct,
       tp2ClosePct: riskState.tp2ClosePct,
       maxRiskPerTradeUsd: riskState.maxRiskPerTradeUsd,
+      candlesByTf: allByTf,
     });
     this.db.saveBacktest(report);
     this.db.insertLog(

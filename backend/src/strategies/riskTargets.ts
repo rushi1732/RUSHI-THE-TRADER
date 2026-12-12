@@ -90,104 +90,109 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
       ? detectConfirmedSwings(microCandles, 2, 2)
       : { highs: [], lows: [] };
   const close = lastCandle.close;
+  const safeSpread = Number.isFinite(input.spread) && input.spread >= 0 ? input.spread : symbol === 'XAUUSD' ? 0.35 : 4.0;
+  const safeSlippage = Number.isFinite(slippage) && slippage >= 0 ? slippage : symbol === 'XAUUSD' ? 0.15 : 4.0;
   const side: 'BUY' | 'SELL' = candidateDirection === 'BULLISH' ? 'BUY' : 'SELL';
-  const entry = roundPrice(side === 'BUY' ? close + input.spread * 0.5 : close - input.spread * 0.5);
+  const entry = roundPrice(side === 'BUY' ? close + safeSpread * 0.5 : close - safeSpread * 0.5);
 
   const maxSlPips = FIXED_TRADE_PIPS.SL; // Hard ceiling: 150 pips MAX
-  const minSlPips = 35;
+  const minSlPips = symbol === 'XAUUSD' ? 60 : 50;
   const maxSlDist = maxSlPips * pipSize;
-  const slBuffer = Math.max(input.spread * 0.5 + slippage * 0.5, 4 * pipSize);
+  const slBuffer = Math.max(safeSpread * 0.5 + safeSlippage * 0.5, 4 * pipSize);
   const dirSign = side === 'BUY' ? 1 : -1;
 
   // Determine structural technical invalidation level
+  // Honor explicit invalidationHint only when it lies >= 10 pips on the protective side of entry;
+  // otherwise discover true structural swing protection inside <= 150p cap.
   let structuralInvalidation: number | null = null;
-  if (input.invalidationHint !== null) {
-    if (
-      (side === 'BUY' && input.invalidationHint < entry) ||
-      (side === 'SELL' && input.invalidationHint > entry)
-    ) {
-      structuralInvalidation = roundPrice(input.invalidationHint);
-    }
-  } else {
+  if (
+    input.invalidationHint !== null &&
+    ((side === 'BUY' && entry - input.invalidationHint >= 10 * pipSize) ||
+      (side === 'SELL' && input.invalidationHint - entry >= 10 * pipSize))
+  ) {
+    structuralInvalidation = roundPrice(input.invalidationHint);
+  }
+
+  if (structuralInvalidation === null) {
     const rawCandidates: number[] = [];
     if (side === 'BUY') {
-      for (const s of lows.slice(-4)) {
+      for (const s of lows.slice(-8)) {
         if (s.price < entry) rawCandidates.push(s.price);
       }
-      for (const s of ltfSwings.lows.slice(-4)) {
-        if (s.price < entry) rawCandidates.push(s.price);
-      }
-      for (const s of microSwings.lows.slice(-4)) {
+      for (const s of ltfSwings.lows.slice(-6)) {
         if (s.price < entry) rawCandidates.push(s.price);
       }
       if (input.entryZoneHint && input.entryZoneHint.low < entry) {
         rawCandidates.push(input.entryZoneHint.low);
       }
-      const localMin8 = Math.min(...candles.slice(-8).map((c) => c.low));
-      if (localMin8 < entry) rawCandidates.push(localMin8);
-      const localMin4 = Math.min(...candles.slice(-4).map((c) => c.low));
-      if (localMin4 < entry) rawCandidates.push(localMin4);
+      const localMin18 = Math.min(...candles.slice(-18).map((c) => c.low));
+      if (localMin18 < entry) rawCandidates.push(localMin18);
+      const localMin10 = Math.min(...candles.slice(-10).map((c) => c.low));
+      if (localMin10 < entry) rawCandidates.push(localMin10);
+      const localMin5 = Math.min(...candles.slice(-5).map((c) => c.low));
+      if (localMin5 < entry) rawCandidates.push(localMin5);
       if (ltfCandles && ltfCandles.length >= 6) {
-        const ltfMin10 = Math.min(...ltfCandles.slice(-10).map((c) => c.low));
-        if (ltfMin10 < entry) rawCandidates.push(ltfMin10);
-        const ltfMin5 = Math.min(...ltfCandles.slice(-5).map((c) => c.low));
-        if (ltfMin5 < entry) rawCandidates.push(ltfMin5);
+        const ltfMin24 = Math.min(...ltfCandles.slice(-24).map((c) => c.low));
+        if (ltfMin24 < entry) rawCandidates.push(ltfMin24);
+        const ltfMin12 = Math.min(...ltfCandles.slice(-12).map((c) => c.low));
+        if (ltfMin12 < entry) rawCandidates.push(ltfMin12);
       }
-      if (microCandles && microCandles.length >= 8) {
-        const microMin = Math.min(...microCandles.slice(-12).map((c) => c.low));
+      if (microCandles && microCandles.length >= 8 && rawCandidates.length === 0) {
+        const microMin = Math.min(...microCandles.slice(-20).map((c) => c.low));
         if (microMin < entry) rawCandidates.push(microMin);
       }
 
-      const meaningful = rawCandidates.filter((c) => entry - c >= Math.max(atr * 0.15, 10 * pipSize));
-      const pool = meaningful.length > 0 ? meaningful : rawCandidates;
-      const withinCap = pool.filter((c) => entry - c + slBuffer <= maxSlDist);
+      const meaningful = rawCandidates.filter((c) => entry - c >= Math.max(atr * 0.45, 20 * pipSize));
+      const pool = meaningful.length > 0 ? meaningful : rawCandidates.filter((c) => entry - c >= 10 * pipSize);
+      const finalPool = pool.length > 0 ? pool : rawCandidates;
+      const withinCap = finalPool.filter((c) => entry - c + slBuffer <= maxSlDist);
       structuralInvalidation =
         withinCap.length > 0
           ? roundPrice(Math.min(...withinCap)) // widest structural protection inside <= 150p cap
-          : pool.length > 0
-            ? roundPrice(Math.max(...pool)) // closest structural invalidation for rejection reason
+          : finalPool.length > 0
+            ? roundPrice(Math.max(...finalPool)) // closest structural invalidation for rejection reason
             : null;
     } else {
-      for (const s of highs.slice(-4)) {
+      for (const s of highs.slice(-8)) {
         if (s.price > entry) rawCandidates.push(s.price);
       }
-      for (const s of ltfSwings.highs.slice(-4)) {
-        if (s.price > entry) rawCandidates.push(s.price);
-      }
-      for (const s of microSwings.highs.slice(-4)) {
+      for (const s of ltfSwings.highs.slice(-6)) {
         if (s.price > entry) rawCandidates.push(s.price);
       }
       if (input.entryZoneHint && input.entryZoneHint.high > entry) {
         rawCandidates.push(input.entryZoneHint.high);
       }
-      const localMax8 = Math.max(...candles.slice(-8).map((c) => c.high));
-      if (localMax8 > entry) rawCandidates.push(localMax8);
-      const localMax4 = Math.max(...candles.slice(-4).map((c) => c.high));
-      if (localMax4 > entry) rawCandidates.push(localMax4);
+      const localMax18 = Math.max(...candles.slice(-18).map((c) => c.high));
+      if (localMax18 > entry) rawCandidates.push(localMax18);
+      const localMax10 = Math.max(...candles.slice(-10).map((c) => c.high));
+      if (localMax10 > entry) rawCandidates.push(localMax10);
+      const localMax5 = Math.max(...candles.slice(-5).map((c) => c.high));
+      if (localMax5 > entry) rawCandidates.push(localMax5);
       if (ltfCandles && ltfCandles.length >= 6) {
-        const ltfMax10 = Math.max(...ltfCandles.slice(-10).map((c) => c.high));
-        if (ltfMax10 > entry) rawCandidates.push(ltfMax10);
-        const ltfMax5 = Math.max(...ltfCandles.slice(-5).map((c) => c.high));
-        if (ltfMax5 > entry) rawCandidates.push(ltfMax5);
+        const ltfMax24 = Math.max(...ltfCandles.slice(-24).map((c) => c.high));
+        if (ltfMax24 > entry) rawCandidates.push(ltfMax24);
+        const ltfMax12 = Math.max(...ltfCandles.slice(-12).map((c) => c.high));
+        if (ltfMax12 > entry) rawCandidates.push(ltfMax12);
       }
-      if (microCandles && microCandles.length >= 8) {
-        const microMax = Math.max(...microCandles.slice(-12).map((c) => c.high));
+      if (microCandles && microCandles.length >= 8 && rawCandidates.length === 0) {
+        const microMax = Math.max(...microCandles.slice(-20).map((c) => c.high));
         if (microMax > entry) rawCandidates.push(microMax);
       }
 
-      const meaningful = rawCandidates.filter((c) => c - entry >= Math.max(atr * 0.15, 10 * pipSize));
-      const pool = meaningful.length > 0 ? meaningful : rawCandidates;
-      const withinCap = pool.filter((c) => c - entry + slBuffer <= maxSlDist);
+      const meaningful = rawCandidates.filter((c) => c - entry >= Math.max(atr * 0.45, 20 * pipSize));
+      const pool = meaningful.length > 0 ? meaningful : rawCandidates.filter((c) => c - entry >= 10 * pipSize);
+      const finalPool = pool.length > 0 ? pool : rawCandidates;
+      const withinCap = finalPool.filter((c) => c - entry + slBuffer <= maxSlDist);
       structuralInvalidation =
         withinCap.length > 0
           ? roundPrice(Math.max(...withinCap)) // widest structural protection inside <= 150p cap
-          : pool.length > 0
-            ? roundPrice(Math.min(...pool))
+          : finalPool.length > 0
+            ? roundPrice(Math.min(...finalPool))
             : null;
     }
   }
 
-  const friction = input.spread + slippage;
+  const friction = safeSpread + safeSlippage;
   let slCoversInvalidation = false;
   let incompatibilityReason = '';
   let slPips: number = maxSlPips;
@@ -197,7 +202,7 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
   } else {
     const invDist = Math.abs(entry - structuralInvalidation);
     const neededPips = Math.ceil((invDist + slBuffer) / pipSize);
-    const minAtrPips = Math.ceil((atr * 0.35) / pipSize);
+    const minAtrPips = Math.ceil((atr * 0.85) / pipSize);
     if (neededPips > maxSlPips) {
       incompatibilityReason = `Structural invalidation (${structuralInvalidation}) needs ${neededPips}p > ${maxSlPips}p max SL cap; setup rejected`;
     } else if (minAtrPips > maxSlPips) {
@@ -207,12 +212,21 @@ export function analyzeRiskTargets(input: RiskTargetInput): StrategyOutput {
     } else {
       slPips = Math.min(maxSlPips, Math.max(minSlPips, minAtrPips, neededPips));
       const candidateSlDist = slPips * pipSize;
-      const volatilityCompatible = candidateSlDist >= atr * 0.35 && candidateSlDist <= atr * 5.5;
-      const frictionAcceptable = friction <= candidateSlDist * 0.25;
+      const volatilityCompatible = candidateSlDist >= atr * 0.5 && candidateSlDist <= atr * 6.5;
+      const frictionAcceptable = friction <= candidateSlDist * 0.22;
+
+      const blockingCluster = (input.opposingClusters || []).find((c) => {
+        if (!c.isMagnet || c.strength < 65) return false;
+        const ahead = side === 'BUY' ? c.price - entry : entry - c.price;
+        return ahead > 0 && ahead < candidateSlDist * 0.75;
+      });
+
       if (!volatilityCompatible) {
         incompatibilityReason = `SL ${slPips}p (${roundPrice(candidateSlDist)}) incompatible with ATR (${roundPrice(atr)})`;
       } else if (!frictionAcceptable) {
-        incompatibilityReason = `Spread + slippage (${roundPrice(friction)}) exceeds 25% of ${slPips}p SL`;
+        incompatibilityReason = `Spread + slippage (${roundPrice(friction)}) exceeds 22% of ${slPips}p SL`;
+      } else if (blockingCluster) {
+        incompatibilityReason = `Heavy opposing ${blockingCluster.side} liquidity cluster (${roundPrice(blockingCluster.price)}) blocks <0.75R path`;
       } else {
         slCoversInvalidation = true;
       }

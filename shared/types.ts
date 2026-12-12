@@ -198,6 +198,19 @@ export interface SignalGateCheck {
   detail: string;
 }
 
+export interface TimeframeMatrixCell {
+  timeframe: Timeframe;
+  direction: Direction;
+  bullishCount: number;
+  bearishCount: number;
+  confirmedCount: number;
+  score: number; // signed directional intensity -100..+100
+  regime: MarketStructureRegime;
+  trendEmaAlignment: Direction;
+  barCount: number;
+  strategiesSummary: Partial<Record<StrategyId, { direction: Direction; confirmed: boolean }>>;
+}
+
 export interface ConfluenceSignal {
   symbol: AssetSymbol;
   action: SignalAction;
@@ -209,6 +222,8 @@ export interface ConfluenceSignal {
   htfBias: Direction;
   mtfSetup: Direction;
   ltfTrigger: Direction;
+  timeframeMatrix?: Record<Timeframe, TimeframeMatrixCell>;
+  alignedTimeframes?: Timeframe[];
   marketStructure: MarketStructureRegime;
   activeSession: TradingSessionName;
   inKillzone: boolean;

@@ -34,7 +34,7 @@ function makeSyntheticCandles(
   count: number,
   startPrice: number,
   startTimeMs: number,
-  mode: 'bull_pullback' | 'oscillating' = 'bull_pullback'
+  mode: 'bull_pullback' | 'oscillating' | 'bear_trend' = 'bull_pullback'
 ): Candle[] {
   const step = TIMEFRAME_MS[tf];
   const candles: Candle[] = [];
@@ -46,6 +46,9 @@ function makeSyntheticCandles(
       const wave = Math.sin(i * 0.35) * (symbol === 'XAUUSD' ? 2.8 : 90);
       const trend = i < count - 6 ? (symbol === 'XAUUSD' ? 0.55 : 18) : (symbol === 'XAUUSD' ? -0.9 : -35);
       delta = trend + wave;
+    } else if (mode === 'bear_trend') {
+      const wave = Math.sin(i * 0.3) * (symbol === 'BTCUSD' ? 75 : 2.2);
+      delta = (symbol === 'BTCUSD' ? -32 : -0.85) + wave;
     } else {
       delta = Math.sin(i * 0.45) * (symbol === 'XAUUSD' ? 3.5 : 140);
     }
@@ -716,4 +719,68 @@ test('Security: backend credential flags never leak secret values', () => {
   assert.equal(typeof flags.twelveDataConfigured, 'boolean');
   assert.equal(typeof flags.finnhubConfigured, 'boolean');
   assert.equal(typeof flags.oandaConfigured, 'boolean');
+});
+
+test('18. All-7-Timeframe (1D-1M) Strategy Matrix evaluates 8 strategies across all 7 TFs, blocks counter-macro traps & recovers from tight hints', () => {
+  const baseTime = Date.UTC(2026, 9, 1, 0, 0, 0);
+  const d1Bear = makeSyntheticCandles('BTCUSD', '1d', 90, 62000, baseTime, 'bear_trend');
+  const h4Bear = makeSyntheticCandles('BTCUSD', '4h', 90, 56000, baseTime, 'bear_trend');
+  const h1Bull = makeSyntheticCandles('BTCUSD', '1h', 90, 48000, baseTime, 'bull_pullback');
+  const m30Bull = makeSyntheticCandles('BTCUSD', '30m', 90, 48500, baseTime, 'bull_pullback');
+  const m15Bull = makeSyntheticCandles('BTCUSD', '15m', 90, 48800, baseTime, 'bull_pullback');
+  const m5Bull = makeSyntheticCandles('BTCUSD', '5m', 90, 49000, baseTime, 'bull_pullback');
+  const m1Bull = makeSyntheticCandles('BTCUSD', '1m', 90, 49100, baseTime, 'bull_pullback');
+
+  const closedByTf: Record<Timeframe, Candle[]> = {
+    '1m': m1Bull,
+    '5m': m5Bull,
+    '15m': m15Bull,
+    '30m': m30Bull,
+    '1h': h1Bull,
+    '4h': h4Bear,
+    '1d': d1Bear,
+  };
+
+  const sig = evaluateConfluence({
+    symbol: 'BTCUSD',
+    closedCandlesByTf: closedByTf,
+    primaryTimeframe: '15m',
+    providerStatus: makeLiveProviderStatus('BTCUSD', true),
+    accountBalanceUsd: 100_000,
+    spread: 4.5,
+  });
+
+  // Matrix must evaluate all 7 timeframes and all 8 strategy IDs per cell
+  assert.ok(sig.timeframeMatrix);
+  for (const tf of ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const) {
+    const cell = sig.timeframeMatrix![tf];
+    assert.ok(cell, `Missing timeframeMatrix cell for ${tf}`);
+    assert.equal(Object.keys(cell.strategiesSummary).length, 8, `Expected 8 strategy votes in ${tf}`);
+  }
+  assert.equal(sig.timeframeMatrix!['1d'].direction, 'BEARISH');
+  assert.equal(sig.timeframeMatrix!['4h'].direction, 'BEARISH');
+  // Counter-macro BUY must be blocked while 1D & 4H remain bearish
+  assert.notEqual(sig.action, 'BUY');
+
+  // Tight (<10p) noise invalidationHint falls back safely to real structural swings <= 150p
+  const btcLast = m15Bull[m15Bull.length - 1];
+  const recoveredRisk = analyzeRiskTargets({
+    symbol: 'BTCUSD',
+    candles: m15Bull,
+    timeframe: '15m',
+    candidateDirection: 'BULLISH',
+    accountBalanceUsd: 100_000,
+    maxRiskUsd: 150,
+    riskPerTradePct: 1,
+    maxRiskPct: 2,
+    pipSize: 10,
+    spread: 4.5,
+    slippage: 4.0,
+    invalidationHint: btcLast.close - 5, // 0.5 pips (<10p noise hint)
+    entryZoneHint: null,
+    opposingClusters: [],
+  });
+  assert.equal(recoveredRisk.confirmed, true);
+  assert.ok(recoveredRisk.zones?.entryPlan && recoveredRisk.zones.entryPlan.slPips <= 150);
+  assert.ok(recoveredRisk.zones.entryPlan.slPips >= 50);
 });

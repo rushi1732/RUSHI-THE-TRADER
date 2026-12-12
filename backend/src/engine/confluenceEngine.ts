@@ -30,6 +30,7 @@ export interface EvaluateConfluenceParams {
   slippage?: number;
   riskProtection?: RiskProtectionState;
   lastEmittedSignalBarTime?: number | null;
+  mtfCellCache?: Map<string, import('../../../shared/types.js').TimeframeMatrixCell>;
 }
 
 /**
@@ -43,11 +44,17 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     primaryTimeframe = '15m',
     providerStatus,
     accountBalanceUsd,
-    spread,
     slippage,
     riskProtection,
     lastEmittedSignalBarTime = null,
+    mtfCellCache,
   } = params;
+  const spread =
+    typeof params.spread === 'number' && Number.isFinite(params.spread) && params.spread >= 0
+      ? params.spread
+      : symbol === 'XAUUSD'
+        ? 0.35
+        : 4.0;
 
   const execCandles = closedCandlesByTf[primaryTimeframe];
   const htfCandles =
@@ -55,7 +62,7 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
   const ltfCandles =
     closedCandlesByTf['5m'].length >= 25 ? closedCandlesByTf['5m'] : execCandles;
 
-  const mtf = analyzeMultiTimeframe(symbol, closedCandlesByTf, primaryTimeframe);
+  const mtf = analyzeMultiTimeframe(symbol, closedCandlesByTf, primaryTimeframe, mtfCellCache);
 
   // Run independent Strategies 1-5, 7, 8 first
   const smc = analyzeSmcStructure(execCandles, primaryTimeframe);
@@ -76,9 +83,17 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     heatmap.output,
   ];
 
-  // Determine dominant candidate direction by weighted alignment across independent strategies + HTF bias
-  let bullWeight = mtf.htfBias === 'BULLISH' ? 10 : 0;
-  let bearWeight = mtf.htfBias === 'BEARISH' ? 10 : 0;
+  // Determine dominant candidate direction by weighted alignment across all 7 timeframes + 8 independent strategies
+  let bullWeight = 0;
+  let bearWeight = 0;
+  if (mtf.macroBias === 'BULLISH') bullWeight += 14;
+  else if (mtf.macroBias === 'BEARISH') bearWeight += 14;
+  if (mtf.htfBias === 'BULLISH') bullWeight += 11;
+  else if (mtf.htfBias === 'BEARISH') bearWeight += 11;
+  if (mtf.mtfSetup === 'BULLISH') bullWeight += 9;
+  else if (mtf.mtfSetup === 'BEARISH') bearWeight += 9;
+  if (mtf.ltfTrigger === 'BULLISH') bullWeight += 6;
+  else if (mtf.ltfTrigger === 'BEARISH') bearWeight += 6;
 
   for (const s of preRiskStrategies) {
     const mult = s.confirmed ? 1.0 : 0.45;
@@ -87,9 +102,9 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
   }
 
   let candidateDirection: Direction = 'NEUTRAL';
-  if (bullWeight > bearWeight + 8 && bullWeight >= 22) {
+  if (bullWeight > bearWeight + 10 && bullWeight >= 26) {
     candidateDirection = 'BULLISH';
-  } else if (bearWeight > bullWeight + 8 && bearWeight >= 22) {
+  } else if (bearWeight > bullWeight + 10 && bearWeight >= 26) {
     candidateDirection = 'BEARISH';
   }
 
@@ -167,8 +182,17 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
         rawScore -= Math.round(s.weight * 0.5);
       }
     }
+    const alignedTfCount = Object.values(mtf.tfMatrix).filter((c) => c.direction === candidateDirection).length;
+    const opposingTfCount = Object.values(mtf.tfMatrix).filter(
+      (c) => c.direction !== 'NEUTRAL' && c.direction !== candidateDirection
+    ).length;
+
+    if (mtf.macroBias === candidateDirection) rawScore += 6;
     if (mtf.htfBias === candidateDirection) rawScore += 6;
-    if (mtf.ltfTrigger === candidateDirection) rawScore += 6;
+    if (mtf.mtfSetup === candidateDirection) rawScore += 4;
+    if (mtf.ltfTrigger === candidateDirection) rawScore += 5;
+    rawScore += Math.min(10, alignedTfCount * 2);
+    rawScore -= opposingTfCount * 4;
   }
 
   const confluenceScore = Math.max(0, Math.min(100, Math.round(rawScore)));

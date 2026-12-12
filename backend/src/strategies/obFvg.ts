@@ -159,34 +159,51 @@ export function analyzeObAndFvg(candles: Candle[], timeframe: Timeframe): Strate
   const bullFvgs = fvgs.filter((f) => f.type === 'BULLISH_FVG').slice(-3);
   const bearFvgs = fvgs.filter((f) => f.type === 'BEARISH_FVG').slice(-3);
 
+  const barRange = Math.max(lastCandle.high - lastCandle.low, 1e-6);
+  const lowerWick = Math.min(lastCandle.open, lastCandle.close) - lastCandle.low;
+  const upperWick = lastCandle.high - Math.max(lastCandle.open, lastCandle.close);
+  const closePos = (lastCandle.close - lastCandle.low) / barRange;
+  const bullReaction =
+    lastCandle.close > lastCandle.open || (lowerWick / barRange >= 0.35 && closePos >= 0.45);
+  const bearReaction =
+    lastCandle.close < lastCandle.open || (upperWick / barRange >= 0.35 && closePos <= 0.55);
+
   const touchingBullZone =
-    bullObs.some((z) => lastCandle.low <= z.high + tolerance && lastCandle.close >= z.low) ||
-    bullFvgs.some((z) => lastCandle.low <= z.high + tolerance && lastCandle.close >= z.low);
+    bullObs.some((z) => lastCandle.low <= z.high + tolerance && lastCandle.close >= z.low - tolerance * 0.25) ||
+    bullFvgs.some((z) => lastCandle.low <= z.high + tolerance && lastCandle.close >= z.low - tolerance * 0.25);
 
   const touchingBearZone =
-    bearObs.some((z) => lastCandle.high >= z.low - tolerance && lastCandle.close <= z.high) ||
-    bearFvgs.some((z) => lastCandle.high >= z.low - tolerance && lastCandle.close <= z.high);
+    bearObs.some((z) => lastCandle.high >= z.low - tolerance && lastCandle.close <= z.high + tolerance * 0.25) ||
+    bearFvgs.some((z) => lastCandle.high >= z.low - tolerance && lastCandle.close <= z.high + tolerance * 0.25);
 
   let direction: Direction = 'NEUTRAL';
   let confirmed = false;
   const evidence: string[] = [];
 
-  if (touchingBullZone && !touchingBearZone && zonePosition === 'DISCOUNT') {
+  if (touchingBullZone && !touchingBearZone && zonePosition === 'DISCOUNT' && bullReaction) {
     direction = 'BULLISH';
     confirmed = true;
-    evidence.push('Price reacting inside valid Bullish OB/FVG in Discount zone');
-  } else if (touchingBearZone && !touchingBullZone && zonePosition === 'PREMIUM') {
+    evidence.push('Closed bullish rejection inside valid Bullish OB/FVG in Discount zone');
+  } else if (touchingBearZone && !touchingBullZone && zonePosition === 'PREMIUM' && bearReaction) {
     direction = 'BEARISH';
     confirmed = true;
-    evidence.push('Price reacting inside valid Bearish OB/FVG in Premium zone');
+    evidence.push('Closed bearish rejection inside valid Bearish OB/FVG in Premium zone');
   } else if (touchingBullZone && !touchingBearZone) {
     direction = 'BULLISH';
     confirmed = false;
-    evidence.push('Bullish OB/FVG test detected, but price is outside Discount (<50% equilibrium)');
+    evidence.push(
+      zonePosition === 'DISCOUNT'
+        ? 'Price testing Bullish OB/FVG in Discount; awaiting closed bullish reaction candle'
+        : 'Bullish OB/FVG test detected, but price is outside Discount (<50% equilibrium)'
+    );
   } else if (touchingBearZone && !touchingBullZone) {
     direction = 'BEARISH';
     confirmed = false;
-    evidence.push('Bearish OB/FVG test detected, but price is outside Premium (>50% equilibrium)');
+    evidence.push(
+      zonePosition === 'PREMIUM'
+        ? 'Price testing Bearish OB/FVG in Premium; awaiting closed bearish rejection candle'
+        : 'Bearish OB/FVG test detected, but price is outside Premium (>50% equilibrium)'
+    );
   } else if (bullObs.length + bullFvgs.length > bearObs.length + bearFvgs.length && zonePosition === 'DISCOUNT') {
     direction = 'BULLISH';
     confirmed = false;

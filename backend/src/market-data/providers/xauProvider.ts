@@ -292,7 +292,15 @@ export class XauProvider {
           isClosed: false,
           source: 'CNBC Spot XAU=',
         }))
-        .filter((c) => Number.isFinite(c.open) && c.open > 0 && Number.isFinite(c.time));
+        .filter((c) => {
+          if (!Number.isFinite(c.open) || c.open <= 0 || !Number.isFinite(c.time)) return false;
+          // Exclude flat weekend placeholder daily candles emitted by CNBC while spot FX/XAU is closed
+          if (targetTf === '1d' && c.high === c.low && c.open === c.close) {
+            const dow = new Date(c.time).getUTCDay();
+            if (dow === 6 || dow === 0) return false;
+          }
+          return true;
+        });
     } catch {
       return [];
     }

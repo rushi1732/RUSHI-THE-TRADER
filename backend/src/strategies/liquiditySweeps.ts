@@ -85,7 +85,10 @@ export function analyzeLiquiditySweeps(candles: Candle[], timeframe: Timeframe):
         // Validity check: no later candle closed below the sweep wick low
         const invalidated = candles.slice(i + 1).some((later) => later.close < bar.low);
         if (!invalidated) {
-          const rejected = lowerWick / barRange >= 0.35 || bar.close > bar.open;
+          const closePos = (bar.close - bar.low) / barRange;
+          const strongWick = lowerWick / barRange >= 0.38 && closePos >= 0.5;
+          const strongReclaim = bar.close > bar.open && bar.close > pool.price + currentAtr * 0.12 && closePos >= 0.55;
+          const rejected = strongWick || strongReclaim;
           bullSweep = {
             poolPrice: pool.price,
             sweepLow: bar.low,
@@ -103,7 +106,10 @@ export function analyzeLiquiditySweeps(candles: Candle[], timeframe: Timeframe):
       if (bar.high > pool.price && bar.close < pool.price) {
         const invalidated = candles.slice(i + 1).some((later) => later.close > bar.high);
         if (!invalidated) {
-          const rejected = upperWick / barRange >= 0.35 || bar.close < bar.open;
+          const closePos = (bar.close - bar.low) / barRange;
+          const strongWick = upperWick / barRange >= 0.38 && closePos <= 0.5;
+          const strongReclaim = bar.close < bar.open && bar.close < pool.price - currentAtr * 0.12 && closePos <= 0.45;
+          const rejected = strongWick || strongReclaim;
           bearSweep = {
             poolPrice: pool.price,
             sweepHigh: bar.high,
@@ -124,10 +130,20 @@ export function analyzeLiquiditySweeps(candles: Candle[], timeframe: Timeframe):
 
   const bullAge = bullSweep ? candles.length - 1 - bullSweep.barIndex : Infinity;
   const bearAge = bearSweep ? candles.length - 1 - bearSweep.barIndex : Infinity;
+  const lastRange = Math.max(lastCandle.high - lastCandle.low, 1e-6);
+  const lastBullHold =
+    lastCandle.close >= lastCandle.open || (lastCandle.close - lastCandle.low) / lastRange >= 0.48;
+  const lastBearHold =
+    lastCandle.close <= lastCandle.open || (lastCandle.high - lastCandle.close) / lastRange >= 0.48;
 
   if (bullSweep && (!bearSweep || bullAge <= bearAge)) {
     direction = 'BULLISH';
-    confirmed = bullSweep.rejected && lastCandle.close > bullSweep.sweepLow;
+    confirmed =
+      bullSweep.rejected &&
+      bullAge <= 4 &&
+      lastCandle.close > bullSweep.poolPrice &&
+      lastCandle.close > bullSweep.sweepLow &&
+      lastBullHold;
     sweepType = bullSweep.eqCluster ? 'SSL_EQ_TURTLE_SOUP' : 'SSL_TURTLE_SOUP';
     invalidationLevel = roundPrice(bullSweep.sweepLow);
     evidence.push(
@@ -137,12 +153,17 @@ export function analyzeLiquiditySweeps(candles: Candle[], timeframe: Timeframe):
     );
     evidence.push(
       confirmed
-        ? 'Turtle Soup rejection wick & post-sweep hold confirmed'
-        : 'Sweep detected; awaiting stronger bullish rejection candle'
+        ? 'Turtle Soup rejection wick & bullish close hold confirmed'
+        : 'Sweep detected; awaiting stronger closed bullish hold'
     );
   } else if (bearSweep) {
     direction = 'BEARISH';
-    confirmed = bearSweep.rejected && lastCandle.close < bearSweep.sweepHigh;
+    confirmed =
+      bearSweep.rejected &&
+      bearAge <= 4 &&
+      lastCandle.close < bearSweep.poolPrice &&
+      lastCandle.close < bearSweep.sweepHigh &&
+      lastBearHold;
     sweepType = bearSweep.eqCluster ? 'BSL_EQ_TURTLE_SOUP' : 'BSL_TURTLE_SOUP';
     invalidationLevel = roundPrice(bearSweep.sweepHigh);
     evidence.push(

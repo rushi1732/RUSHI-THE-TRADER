@@ -162,6 +162,9 @@ export function SignalPanel({
             <span className="text-slate-400">CONFLUENCE SCORE</span>
             <span className="font-mono-num font-semibold text-slate-100">
               {lockedTrade ? lockedTrade.confluenceScore : signal.confluenceScore} / 100
+              {!lockedTrade && signal.alignedTimeframes
+                ? ` (${signal.alignedTimeframes.length}/7 TFs)`
+                : ''}
             </span>
           </div>
           <div className="flex items-center justify-between px-3 py-2">

@@ -1,9 +1,11 @@
 import { CheckCircle2, Info, Layers, XCircle } from 'lucide-react';
-import type { ConfluenceSignal } from '../../../shared/types';
+import { SUPPORTED_TIMEFRAMES, type ConfluenceSignal } from '../../../shared/types';
 
 interface ConfluencePanelProps {
   signal: ConfluenceSignal;
 }
+
+const MATRIX_ORDER = [...SUPPORTED_TIMEFRAMES].reverse(); // 1d -> 4h -> 1h -> 30m -> 15m -> 5m -> 1m
 
 export function ConfluencePanel({ signal }: ConfluencePanelProps) {
   const barColor =
@@ -64,6 +66,53 @@ export function ConfluencePanel({ signal }: ConfluencePanelProps) {
             <span className="mt-0.5 block text-xs font-semibold">{signal.ltfTrigger}</span>
           </div>
         </div>
+
+        {/* All-7 Timeframe Strategy Matrix (1D -> 1M) */}
+        {signal.timeframeMatrix && (
+          <div className="border border-[#172235] bg-[#080d17] p-2.5">
+            <div className="mb-2 flex items-center justify-between">
+              <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
+                All-7 Timeframe Consensus (1D – 1M)
+              </span>
+              <span className="font-mono-num text-[10px] font-semibold text-[#e9c273]">
+                {signal.alignedTimeframes ? signal.alignedTimeframes.length : 0} / 7 ALIGNED
+              </span>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
+              {MATRIX_ORDER.map((tf) => {
+                const cell = signal.timeframeMatrix?.[tf];
+                if (!cell) return null;
+                const isExec = tf === signal.timeframe;
+                const cellTone =
+                  cell.direction === 'BULLISH'
+                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                    : cell.direction === 'BEARISH'
+                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                      : 'border-[#1c283d] bg-[#0b111d] text-slate-400';
+                const shortDir =
+                  cell.direction === 'BULLISH' ? 'BUY' : cell.direction === 'BEARISH' ? 'SELL' : 'WAIT';
+
+                return (
+                  <div
+                    key={tf}
+                    className={`border px-1.5 py-1.5 text-center ${cellTone} ${
+                      isExec ? 'ring-1 ring-[#d4a84f]/70' : ''
+                    }`}
+                    title={`${tf.toUpperCase()}: ${cell.direction} (${cell.score}) · ${cell.bullishCount} Bull / ${cell.bearishCount} Bear · Regime ${cell.regime}`}
+                  >
+                    <span className="block text-[9px] font-bold tracking-wider uppercase opacity-80">
+                      {tf}
+                    </span>
+                    <span className="mt-0.5 block text-[10px] font-bold">{shortDir}</span>
+                    <span className="font-mono-num block text-[9px] opacity-80">
+                      {cell.score > 0 ? `+${cell.score}` : cell.score}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* 7 Signal Validation Gates */}
         <div className="space-y-1.5 border-t border-[#182336] pt-3">
