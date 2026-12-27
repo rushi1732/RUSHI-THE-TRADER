@@ -1,5 +1,6 @@
 import crypto from 'node:crypto';
 import {
+  ACTIVE_STRATEGY_IDS,
   FIXED_TRADE_PIPS,
   SUPPORTED_ASSETS,
   type AssetSymbol,
@@ -37,6 +38,10 @@ export interface RiskConfigUpdate {
   maxDrawdownPct?: number;
   tp1ClosePct?: number;
   tp2ClosePct?: number;
+  slPips?: number;
+  tp1Pips?: number;
+  tp2Pips?: number;
+  tp3Pips?: number;
 }
 
 function roundUsd(val: number): number {
@@ -66,6 +71,10 @@ export class PaperTradeEngine {
   private maxDrawdownPct = config.paperMaxDrawdownPct;
   private tp1ClosePct = config.paperTp1ClosePct;
   private tp2ClosePct = config.paperTp2ClosePct;
+  private slPips = config.defaultSlPips;
+  private tp1Pips = config.defaultTp1Pips;
+  private tp2Pips = config.defaultTp2Pips;
+  private tp3Pips = config.defaultTp3Pips;
 
   constructor(
     private readonly db: TerminalDatabase,
@@ -127,6 +136,21 @@ export class PaperTradeEngine {
     ) {
       this.tp2ClosePct = patch.tp2ClosePct;
     }
+    if (typeof patch.slPips === 'number' && Number.isFinite(patch.slPips) && patch.slPips >= 10 && patch.slPips <= 2000) {
+      this.slPips = Math.round(patch.slPips);
+    }
+    if (typeof patch.tp1Pips === 'number' && Number.isFinite(patch.tp1Pips) && patch.tp1Pips >= 10 && patch.tp1Pips <= 5000) {
+      this.tp1Pips = Math.round(patch.tp1Pips);
+    }
+    if (typeof patch.tp2Pips === 'number' && Number.isFinite(patch.tp2Pips) && patch.tp2Pips >= 10 && patch.tp2Pips <= 5000) {
+      this.tp2Pips = Math.round(patch.tp2Pips);
+    }
+    if (typeof patch.tp3Pips === 'number' && Number.isFinite(patch.tp3Pips) && patch.tp3Pips >= 10 && patch.tp3Pips <= 10000) {
+      this.tp3Pips = Math.round(patch.tp3Pips);
+    }
+    // Keep target ordering monotonic (TP1 <= TP2 <= TP3)
+    if (this.tp2Pips < this.tp1Pips) this.tp2Pips = this.tp1Pips;
+    if (this.tp3Pips < this.tp2Pips) this.tp3Pips = this.tp2Pips;
     return this.getRiskProtectionState();
   }
 
@@ -173,6 +197,10 @@ export class PaperTradeEngine {
       drawdownLocked,
       tp1ClosePct: this.tp1ClosePct,
       tp2ClosePct: this.tp2ClosePct,
+      slPips: this.slPips,
+      tp1Pips: this.tp1Pips,
+      tp2Pips: this.tp2Pips,
+      tp3Pips: this.tp3Pips,
     };
   }
 
@@ -252,7 +280,7 @@ export class PaperTradeEngine {
       return null;
     }
 
-    // 5. Anchor SL (strictly <= 150 pips max) & 2R / 3R / 4R targets from unified live execution price
+    // 5. Anchor SL & targets from unified live execution price using configured research preset
     const entryPrice = roundPrice(
       Number.isFinite(currentExecutionPrice) && currentExecutionPrice > 0
         ? currentExecutionPrice
@@ -260,15 +288,16 @@ export class PaperTradeEngine {
     );
     const pipSize = signal.pipSize;
     const dirSign = signal.action === 'BUY' ? 1 : -1;
-    const slPips = Math.min(FIXED_TRADE_PIPS.SL, Math.max(20, Math.round(signal.slPips || FIXED_TRADE_PIPS.SL)));
-    const tp1Pips = Math.min(FIXED_TRADE_PIPS.TP1, Math.max(slPips * 2, Math.round(signal.tp1Pips || slPips * 2)));
-    const tp2Pips = Math.min(FIXED_TRADE_PIPS.TP2, Math.max(slPips * 3, Math.round(signal.tp2Pips || slPips * 3)));
-    const tp3Pips = Math.min(FIXED_TRADE_PIPS.TP3, Math.max(slPips * 4, Math.round(signal.tp3Pips || slPips * 4)));
+    const slPips = Math.max(10, Math.round(signal.slPips || this.slPips || FIXED_TRADE_PIPS.SL));
+    const tp1Pips = Math.max(slPips, Math.round(signal.tp1Pips || this.tp1Pips || FIXED_TRADE_PIPS.TP1));
+    const tp2Pips = Math.max(tp1Pips, Math.round(signal.tp2Pips || this.tp2Pips || FIXED_TRADE_PIPS.TP2));
+    const tp3Pips = Math.max(tp2Pips, Math.round(signal.tp3Pips || this.tp3Pips || FIXED_TRADE_PIPS.TP3));
     const slDist = slPips * pipSize;
     const stopLoss = roundPrice(entryPrice - dirSign * slDist);
     const tp1 = roundPrice(entryPrice + dirSign * tp1Pips * pipSize);
     const tp2 = roundPrice(entryPrice + dirSign * tp2Pips * pipSize);
     const tp3 = roundPrice(entryPrice + dirSign * tp3Pips * pipSize);
+    const rrPlanned = Number((tp3Pips / slPips).toFixed(2));
 
     // Reject only if live price already invalidated structural stop OR chased > 60% of SL distance past entry
     if (signal.action === 'BUY') {
@@ -320,7 +349,7 @@ export class PaperTradeEngine {
       tp1ClosePct: this.tp1ClosePct,
       tp2ClosePct: this.tp2ClosePct,
       remainingPct: 100,
-      riskRewardPlanned: 4.0,
+      riskRewardPlanned: rrPlanned,
       confluenceScore: signal.confluenceScore,
       marketStructure: signal.marketStructure,
       activeSession: signal.activeSession,
@@ -462,7 +491,7 @@ export class PaperTradeEngine {
         price: trade.tp1,
         realizedPnlUsd: pnl1,
         timestamp: ts,
-        note: `TP1 (+${trade.tp1Pips}p / 2R) hit @ ${trade.tp1.toFixed(2)} (+$${pnl1.toFixed(
+        note: `TP1 (+${trade.tp1Pips}p / ${(trade.tp1Pips / Math.max(1, trade.slPips)).toFixed(2)}R) hit @ ${trade.tp1.toFixed(2)} (+$${pnl1.toFixed(
           2
         )}, ${pct1}% scaled; ${trade.remainingPct}% active)`,
       };
@@ -493,7 +522,7 @@ export class PaperTradeEngine {
         price: trade.tp2,
         realizedPnlUsd: pnl2,
         timestamp: ts,
-        note: `TP2 (+${trade.tp2Pips}p / 3R) hit @ ${trade.tp2.toFixed(2)} (+$${pnl2.toFixed(
+        note: `TP2 (+${trade.tp2Pips}p / ${(trade.tp2Pips / Math.max(1, trade.slPips)).toFixed(2)}R) hit @ ${trade.tp2.toFixed(2)} (+$${pnl2.toFixed(
           2
         )}, ${pct2}% scaled; ${trade.remainingPct}% runner active)`,
       };
@@ -525,7 +554,7 @@ export class PaperTradeEngine {
         price: trade.tp3,
         realizedPnlUsd: pnl3,
         timestamp: ts,
-        note: `TP3 (+${trade.tp3Pips}p / 4R) hit @ ${trade.tp3.toFixed(2)} (+$${pnl3.toFixed(2)})`,
+        note: `TP3 (+${trade.tp3Pips}p / ${(trade.tp3Pips / Math.max(1, trade.slPips)).toFixed(2)}R) hit @ ${trade.tp3.toFixed(2)} (+$${pnl3.toFixed(2)})`,
       };
       this.db.insertTradeEvent(tp3Event);
       this.notifications.notifyTradeEvent(trade, 'TP3_HIT', trade.tp3);
@@ -638,7 +667,7 @@ export class PaperTradeEngine {
       if (ddPct > maxDrawdownPct) maxDrawdownPct = ddPct;
 
       for (const s of t.strategySnapshot) {
-        if (!s.confirmed) continue;
+        if (!s.confirmed || !ACTIVE_STRATEGY_IDS.includes(s.id)) continue;
         const aligned =
           (t.side === 'BUY' && s.direction === 'BULLISH') ||
           (t.side === 'SELL' && s.direction === 'BEARISH');

@@ -18,7 +18,8 @@ import { CandlestickChartPanel } from './components/CandlestickChartPanel';
 import { ConfluencePanel } from './components/ConfluencePanel';
 import { HeaderBar } from './components/HeaderBar';
 import { MarketOverview } from './components/MarketOverview';
-import { PerformanceAnalytics } from './components/PerformanceAnalytics';
+import { MultiTimeframeTable } from './components/MultiTimeframeTable';
+import { PerformanceAnalytics, type BacktestPresetOverride } from './components/PerformanceAnalytics';
 import { ProviderStatusPanel } from './components/ProviderStatusPanel';
 import { SignalPanel } from './components/SignalPanel';
 import { StrategyGrid } from './components/StrategyGrid';
@@ -42,8 +43,8 @@ export function App() {
   const [selectedAsset, setSelectedAsset] = useState<AssetSymbol>('XAUUSD');
   const [chartLayout, setChartLayout] = useState<'SINGLE' | 'SPLIT'>('SPLIT');
   const [chartTimeframes, setChartTimeframes] = useState<Record<AssetSymbol, Timeframe>>({
-    XAUUSD: '15m',
-    BTCUSD: '15m',
+    XAUUSD: '5m',
+    BTCUSD: '5m',
   });
   const [latestTickCandles, setLatestTickCandles] = useState<Record<string, Candle | null>>({});
   const [wsConnected, setWsConnected] = useState(false);
@@ -314,8 +315,12 @@ export function App() {
     });
   };
 
-  const handleRunBacktest = async (symbol: AssetSymbol, tf: Timeframe) => {
-    const report = await runBacktest(symbol, tf);
+  const handleRunBacktest = async (
+    symbol: AssetSymbol,
+    tf: Timeframe,
+    preset?: BacktestPresetOverride
+  ) => {
+    const report = await runBacktest(symbol, tf, preset);
     setState((prev) =>
       prev
         ? {
@@ -361,6 +366,10 @@ export function App() {
           }
         : prev
     );
+    // Refresh signal prices/presets immediately from backend
+    fetchBootstrap()
+      .then(applyBootstrap)
+      .catch(() => {});
   };
 
   if (loadError && !state) {
@@ -463,8 +472,9 @@ export function App() {
           </div>
         </div>
 
-        {/* 4. Eight Strategy Analysis + OHLCV Liquidity Heatmap */}
+        {/* 4. Three Institutional Strategy Matrix & Multi-Timeframe Analysis Table */}
         <StrategyGrid signal={activeSnap.signal} />
+        <MultiTimeframeTable signal={activeSnap.signal} />
 
         {/* 8. Closed Trade History */}
         <TradeHistoryTable trades={state.tradeHistory} />

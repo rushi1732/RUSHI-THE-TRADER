@@ -1,4 +1,4 @@
-import { BarChart3, FlaskConical, Play, Shield } from 'lucide-react';
+import { BarChart3, FlaskConical, Play, RotateCcw, Shield } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
   FIXED_TRADE_PIPS,
@@ -12,13 +12,20 @@ import {
 import type { RiskConfigPayload } from '../services/apiClient';
 import { formatPrice, formatSessionLabel, formatUsd, formatUtcTime } from '../utils/format';
 
+export interface BacktestPresetOverride {
+  slPips?: number;
+  tp1Pips?: number;
+  tp2Pips?: number;
+  tp3Pips?: number;
+}
+
 interface PerformanceAnalyticsProps {
   analytics: PaperAnalytics;
   selectedAsset: AssetSymbol;
   latestBacktests: Partial<Record<AssetSymbol, BacktestReport>>;
   riskProtection?: RiskProtectionState;
   pipSpecs?: Record<AssetSymbol, InstrumentPipSpec>;
-  onRunBacktest: (symbol: AssetSymbol, tf: Timeframe) => Promise<void>;
+  onRunBacktest: (symbol: AssetSymbol, tf: Timeframe, preset?: BacktestPresetOverride) => Promise<void>;
   onUpdateRiskConfig?: (payload: RiskConfigPayload) => Promise<void>;
 }
 
@@ -34,10 +41,14 @@ export function PerformanceAnalytics({
   onUpdateRiskConfig,
 }: PerformanceAnalyticsProps) {
   const [tab, setTab] = useState<'PAPER' | 'BACKTEST'>('PAPER');
-  const [btTf, setBtTf] = useState<Timeframe>('15m');
+  const [btTf, setBtTf] = useState<Timeframe>('5m');
   const [runningBt, setRunningBt] = useState(false);
 
   const [btcPipSize, setBtcPipSize] = useState('10.00');
+  const [slPips, setSlPips] = useState(String(FIXED_TRADE_PIPS.SL));
+  const [tp1Pips, setTp1Pips] = useState(String(FIXED_TRADE_PIPS.TP1));
+  const [tp2Pips, setTp2Pips] = useState(String(FIXED_TRADE_PIPS.TP2));
+  const [tp3Pips, setTp3Pips] = useState(String(FIXED_TRADE_PIPS.TP3));
   const [maxRiskUsd, setMaxRiskUsd] = useState('100');
   const [maxDailyLossUsd, setMaxDailyLossUsd] = useState('300');
   const [maxDrawdownPct, setMaxDrawdownPct] = useState('6');
@@ -59,6 +70,10 @@ export function PerformanceAnalytics({
       setMaxDrawdownPct(String(riskProtection.maxDrawdownPct));
       setTp1ClosePct(String(riskProtection.tp1ClosePct));
       setTp2ClosePct(String(riskProtection.tp2ClosePct));
+      setSlPips(String(riskProtection.slPips));
+      setTp1Pips(String(riskProtection.tp1Pips));
+      setTp2Pips(String(riskProtection.tp2Pips));
+      setTp3Pips(String(riskProtection.tp3Pips));
     }
   }, [
     riskProtection?.maxRiskPerTradeUsd,
@@ -66,14 +81,48 @@ export function PerformanceAnalytics({
     riskProtection?.maxDrawdownPct,
     riskProtection?.tp1ClosePct,
     riskProtection?.tp2ClosePct,
+    riskProtection?.slPips,
+    riskProtection?.tp1Pips,
+    riskProtection?.tp2Pips,
+    riskProtection?.tp3Pips,
   ]);
 
   const bt = latestBacktests[selectedAsset] || null;
+  const xauPip = pipSpecs?.XAUUSD?.pipSize ?? 0.1;
+  const xauPt = pipSpecs?.XAUUSD?.pointSize ?? 0.01;
+  const btcPipNum = Math.max(0.01, Number(btcPipSize) || pipSpecs?.BTCUSD?.pipSize || 10.0);
+  const btcPt = pipSpecs?.BTCUSD?.pointSize ?? 1.0;
+
+  const slNum = Math.max(10, Number(slPips) || FIXED_TRADE_PIPS.SL);
+  const tp1Num = Math.max(1, Number(tp1Pips) || FIXED_TRADE_PIPS.TP1);
+  const tp2Num = Math.max(tp1Num + 1, Number(tp2Pips) || FIXED_TRADE_PIPS.TP2);
+  const tp3Num = Math.max(tp2Num + 1, Number(tp3Pips) || FIXED_TRADE_PIPS.TP3);
+
+  const rr1 = Number((tp1Num / slNum).toFixed(2));
+  const rr2 = Number((tp2Num / slNum).toFixed(2));
+  const rr3 = Number((tp3Num / slNum).toFixed(2));
+
+  const btRr1 = bt ? Number((bt.tp1Pips / Math.max(1, bt.slPips)).toFixed(2)) : rr1;
+  const btRr2 = bt ? Number((bt.tp2Pips / Math.max(1, bt.slPips)).toFixed(2)) : rr2;
+  const btRr3 = bt ? Number((bt.tp3Pips / Math.max(1, bt.slPips)).toFixed(2)) : rr3;
+
+  const handleResetPreset = () => {
+    setSlPips(String(FIXED_TRADE_PIPS.SL));
+    setTp1Pips(String(FIXED_TRADE_PIPS.TP1));
+    setTp2Pips(String(FIXED_TRADE_PIPS.TP2));
+    setTp3Pips(String(FIXED_TRADE_PIPS.TP3));
+    setConfigMsg('Loaded default 150 / 200 / 300 / 500 pip research preset. Click Apply Limits to save.');
+  };
 
   const handleRun = async () => {
     setRunningBt(true);
     try {
-      await onRunBacktest(selectedAsset, btTf);
+      await onRunBacktest(selectedAsset, btTf, {
+        slPips: slNum,
+        tp1Pips: tp1Num,
+        tp2Pips: tp2Num,
+        tp3Pips: tp3Num,
+      });
     } finally {
       setRunningBt(false);
     }
@@ -82,9 +131,32 @@ export function PerformanceAnalytics({
   const handleSaveConfig = async (e: FormEvent) => {
     e.preventDefault();
     if (!onUpdateRiskConfig) return;
-    const tp1 = Number(tp1ClosePct);
-    const tp2 = Number(tp2ClosePct);
-    if (!Number.isFinite(tp1) || !Number.isFinite(tp2) || tp1 < 5 || tp2 < 5 || tp1 + tp2 >= 100) {
+    const tp1Pct = Number(tp1ClosePct);
+    const tp2Pct = Number(tp2ClosePct);
+    const slVal = Number(slPips);
+    const tp1Val = Number(tp1Pips);
+    const tp2Val = Number(tp2Pips);
+    const tp3Val = Number(tp3Pips);
+    const btcVal = Number(btcPipSize);
+
+    if (!Number.isFinite(btcVal) || btcVal <= 0) {
+      setConfigMsg('BTC pip size must be a positive dollar value.');
+      return;
+    }
+    if (
+      !Number.isFinite(slVal) ||
+      !Number.isFinite(tp1Val) ||
+      !Number.isFinite(tp2Val) ||
+      !Number.isFinite(tp3Val) ||
+      slVal < 10 ||
+      tp1Val <= 0 ||
+      tp2Val <= tp1Val ||
+      tp3Val <= tp2Val
+    ) {
+      setConfigMsg('Research presets must satisfy SL >= 10p and 0 < TP1 < TP2 < TP3.');
+      return;
+    }
+    if (!Number.isFinite(tp1Pct) || !Number.isFinite(tp2Pct) || tp1Pct < 5 || tp2Pct < 5 || tp1Pct + tp2Pct >= 100) {
       setConfigMsg('TP1 + TP2 partial close percentages must each be >= 5% and total < 100%.');
       return;
     }
@@ -92,14 +164,18 @@ export function PerformanceAnalytics({
     setConfigMsg(null);
     try {
       await onUpdateRiskConfig({
-        btcPipSize: Number(btcPipSize),
+        btcPipSize: btcVal,
         maxRiskPerTradeUsd: Number(maxRiskUsd),
         maxDailyLossUsd: Number(maxDailyLossUsd),
         maxDrawdownPct: Number(maxDrawdownPct),
-        tp1ClosePct: tp1,
-        tp2ClosePct: tp2,
+        tp1ClosePct: tp1Pct,
+        tp2ClosePct: tp2Pct,
+        slPips: slVal,
+        tp1Pips: tp1Val,
+        tp2Pips: tp2Val,
+        tp3Pips: tp3Val,
       });
-      setConfigMsg('Saved risk guardrails and pip config.');
+      setConfigMsg(`Saved research preset (SL ${slVal}p / TP ${tp1Val}/${tp2Val}/${tp3Val}p) and risk guardrails.`);
     } catch (err) {
       setConfigMsg((err as Error).message);
     } finally {
@@ -199,22 +275,24 @@ export function PerformanceAnalytics({
             </div>
           </div>
 
-          {/* Fixed 150/300/450/600p & Risk Protection Configuration */}
+          {/* Configurable Research Preset (150/200/300/500p default) & Risk Protection */}
           <div className="border border-[#182336] bg-[#080d17] p-3">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#151e30] pb-2">
               <div className="flex items-center gap-2">
                 <Shield className="h-3.5 w-3.5 text-[#d4a84f]" />
                 <span className="text-[11px] font-semibold tracking-wider text-slate-200 uppercase">
-                  Max {FIXED_TRADE_PIPS.SL}p SL (1R) &amp; Multi-Target (2R/3R/4R up to {FIXED_TRADE_PIPS.TP1}/{FIXED_TRADE_PIPS.TP2}/{FIXED_TRADE_PIPS.TP3}p) Risk Engine
+                  Research Preset: SL {slNum}p (1R) · TP1 {tp1Num}p ({rr1}R) · TP2 {tp2Num}p ({rr2}R) · TP3 {tp3Num}p ({rr3}R)
                 </span>
               </div>
               <div className="font-mono-num flex flex-wrap items-center gap-3 text-[10px]">
-                <span className="text-slate-300">
-                  XAUUSD: ${pipSpecs?.XAUUSD?.pipSize.toFixed(2) ?? '0.10'}/pip
-                </span>
-                <span className="text-slate-300">
-                  BTCUSD: ${pipSpecs?.BTCUSD?.pipSize.toFixed(2) ?? '10.00'}/pip
-                </span>
+                <button
+                  type="button"
+                  onClick={handleResetPreset}
+                  className="inline-flex items-center gap-1 border border-[#2a3b58] bg-[#0b111d] px-2 py-0.5 text-[10px] font-semibold text-slate-200 hover:border-[#d4a84f]/60 hover:text-[#f0cf88]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  Reset 150/200/300/500 Preset
+                </button>
                 {riskProtection && (
                   <span
                     className={
@@ -233,11 +311,75 @@ export function PerformanceAnalytics({
               </div>
             </div>
 
+            {/* Pips vs Points vs Price Units Reference Strip */}
+            <div className="mt-2.5 grid grid-cols-1 gap-2 text-[10px] sm:grid-cols-2">
+              <div className="border border-[#151e30] bg-[#060910] px-2.5 py-2 font-mono-num text-slate-300">
+                <span className="font-semibold text-[#e9c273]">XAUUSD Units:</span>{' '}
+                1 pip = ${xauPip.toFixed(2)} · 1 pt = ${xauPt.toFixed(2)} · SL {slNum}p ={' '}
+                {Math.round((slNum * xauPip) / xauPt)} pts (${(slNum * xauPip).toFixed(2)}) · TP{' '}
+                ${(tp1Num * xauPip).toFixed(2)} / ${(tp2Num * xauPip).toFixed(2)} / ${(tp3Num * xauPip).toFixed(2)}
+              </div>
+              <div className="border border-[#151e30] bg-[#060910] px-2.5 py-2 font-mono-num text-slate-300">
+                <span className="font-semibold text-emerald-300">BTCUSD Units:</span>{' '}
+                1 pip = ${btcPipNum.toFixed(2)} · 1 pt = ${btcPt.toFixed(2)} · SL {slNum}p ={' '}
+                {Math.round((slNum * btcPipNum) / btcPt)} pts (${(slNum * btcPipNum).toFixed(2)}) · TP{' '}
+                ${(tp1Num * btcPipNum).toFixed(2)} / ${(tp2Num * btcPipNum).toFixed(2)} / ${(tp3Num * btcPipNum).toFixed(2)}
+              </div>
+            </div>
+
+            <p className="mt-1.5 text-[10px] text-slate-500">
+              Configurable educational research presets only — NOT guaranteed or suitable live-trading settings. XAUUSD and BTCUSD use distinct pip specifications.
+            </p>
+
             {onUpdateRiskConfig && (
               <form
                 onSubmit={handleSaveConfig}
-                className="mt-2.5 grid grid-cols-2 gap-2.5 text-[11px] sm:grid-cols-3 lg:grid-cols-7"
+                className="mt-2.5 grid grid-cols-2 gap-2.5 text-[11px] sm:grid-cols-4 lg:grid-cols-6"
               >
+                <label className="block">
+                  <span className="block text-[10px] text-slate-400">SL Preset (pips)</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="10"
+                    value={slPips}
+                    onChange={(e) => setSlPips(e.target.value)}
+                    className="font-mono-num mt-1 w-full border border-[#223049] bg-[#060910] px-2 py-1 text-xs text-rose-300 focus:border-[#d4a84f] focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[10px] text-slate-400">TP1 (pips · {rr1}R)</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="10"
+                    value={tp1Pips}
+                    onChange={(e) => setTp1Pips(e.target.value)}
+                    className="font-mono-num mt-1 w-full border border-[#223049] bg-[#060910] px-2 py-1 text-xs text-emerald-300 focus:border-[#d4a84f] focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[10px] text-slate-400">TP2 (pips · {rr2}R)</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="15"
+                    value={tp2Pips}
+                    onChange={(e) => setTp2Pips(e.target.value)}
+                    className="font-mono-num mt-1 w-full border border-[#223049] bg-[#060910] px-2 py-1 text-xs text-emerald-300 focus:border-[#d4a84f] focus:outline-none"
+                  />
+                </label>
+                <label className="block">
+                  <span className="block text-[10px] text-slate-400">TP3 (pips · {rr3}R)</span>
+                  <input
+                    type="number"
+                    step="1"
+                    min="20"
+                    value={tp3Pips}
+                    onChange={(e) => setTp3Pips(e.target.value)}
+                    className="font-mono-num mt-1 w-full border border-[#223049] bg-[#060910] px-2 py-1 text-xs text-emerald-300 focus:border-[#d4a84f] focus:outline-none"
+                  />
+                </label>
                 <label className="block">
                   <span className="block text-[10px] text-slate-400">BTC Pip Size ($)</span>
                   <input
@@ -307,13 +449,13 @@ export function PerformanceAnalytics({
                     className="font-mono-num mt-1 w-full border border-[#223049] bg-[#060910] px-2 py-1 text-xs text-white focus:border-[#d4a84f] focus:outline-none"
                   />
                 </label>
-                <div className="flex flex-col justify-end">
+                <div className="col-span-2 flex flex-col justify-end">
                   <button
                     type="submit"
                     disabled={savingConfig}
                     className="border border-[#d4a84f]/50 bg-[#d4a84f]/15 px-3 py-1.5 text-xs font-semibold text-[#f0cf88] hover:bg-[#d4a84f]/25 disabled:opacity-50"
                   >
-                    {savingConfig ? 'Saving...' : 'Apply Limits'}
+                    {savingConfig ? 'Saving...' : 'Apply Limits & Research Preset'}
                   </button>
                 </div>
               </form>
@@ -463,25 +605,33 @@ export function PerformanceAnalytics({
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">TP1 Hit (2R)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">
+                    TP1 Hit ({bt.tp1Pips}p / {btRr1}R)
+                  </span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-emerald-400">
                     {bt.tp1HitRatePct.toFixed(1)}% ({bt.tp1HitCount})
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">TP2 Hit (3R)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">
+                    TP2 Hit ({bt.tp2Pips}p / {btRr2}R)
+                  </span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-emerald-400">
                     {bt.tp2HitRatePct.toFixed(1)}% ({bt.tp2HitCount})
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">TP3 Hit (4R)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">
+                    TP3 Hit ({bt.tp3Pips}p / {btRr3}R)
+                  </span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-emerald-300">
                     {bt.tp3HitRatePct.toFixed(1)}% ({bt.tp3HitCount})
                   </span>
                 </div>
                 <div className="border border-[#182336] bg-[#080d17] p-3">
-                  <span className="block text-[10px] uppercase text-slate-400">SL Hit (&lt;=150p)</span>
+                  <span className="block text-[10px] uppercase text-slate-400">
+                    SL Hit ({bt.slPips}p SL)
+                  </span>
                   <span className="font-mono-num mt-1 block text-sm font-bold text-rose-400">
                     {bt.slHitRatePct.toFixed(1)}% ({bt.slHitCount})
                   </span>
@@ -529,7 +679,7 @@ export function PerformanceAnalytics({
               </div>
 
               <div className="text-[11px] text-slate-400">
-                Config: {selectedAsset} · Max SL {FIXED_TRADE_PIPS.SL}p (1R) · Targets 2R/3R/4R · Pip ${pipSpecs?.[selectedAsset]?.pipSize.toFixed(2) ?? (selectedAsset === 'XAUUSD' ? '0.10' : '10.00')} · Spread {formatPrice(bt.assumedSpread, bt.symbol)} · Slippage {formatPrice(bt.assumedSlippage, bt.symbol)} · Window {formatUtcTime(bt.startTime)} to {formatUtcTime(bt.endTime)}
+                Config: {selectedAsset} · SL {bt.slPips}p (${(bt.slPips * bt.pipSize).toFixed(2)}) · TP1 {bt.tp1Pips}p ({btRr1}R) / TP2 {bt.tp2Pips}p ({btRr2}R) / TP3 {bt.tp3Pips}p ({btRr3}R) · Pip ${bt.pipSize.toFixed(2)} · Spread {formatPrice(bt.assumedSpread, bt.symbol)} · Slippage {formatPrice(bt.assumedSlippage, bt.symbol)} · Window {formatUtcTime(bt.startTime)} to {formatUtcTime(bt.endTime)}
               </div>
 
               {/* Strategy-by-Strategy Backtest Table */}

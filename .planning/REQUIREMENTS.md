@@ -45,6 +45,7 @@
 | Acceptance Verification & E2E Visual Audit | Phase 5 | Complete |
 | PIP-01, PIP-02, VAL-01, MGMT-01, CHART-02, RISK-01, BT-02 | Phase 6 | Complete |
 | MTF-01, MTF-02, MTF-03, UI-02 | Phase 7 | Complete |
+| STRAT3-01, MTF7-01, PAPER5M-01, PRESET-01, UI3-01 | Phase 8 | Complete |
 
 ### Phase 6: Fixed SL & Multi-Target Engine Requirements
 - [x] **PIP-01**: Hard 150-pip maximum SL ceiling (`<= 150p` / `1R`, never exceeding 150p) with `2R / 3R / 4R` multi-targets (up to `300 / 450 / 600` pips) across signal engine, paper trades, and backtester.
@@ -61,6 +62,13 @@
 - [x] **MTF-03**: Enforce volatility-calibrated structural stops (`>= 60p` XAU / `>= 50p` BTC, `<= 150p` max cap), noise-hint fallback recovery, `<0.75R` opposing liquidity cluster filter, and `BTC` 500-bar native `30m`/`4h` + `XAU` weekend `1d` bar sanitization.
 - [x] **UI-02**: Display live `All-7 Timeframe Consensus (1D – 1M)` strip and per-strategy `7-TF Matrix` alignment pills in Confluence Engine and Eight Strategy Matrix views.
 
+### Phase 8: Three-Strategy Institutional Matrix, 7-TF Table & 5M Paper Engine
+- [x] **STRAT3-01**: Remove the 5 unwanted strategies (`ict_killzones`, `fibonacci_ote`, `risk_targets`, `rsi_divergence`, `liquidity_heatmap`); keep strictly `SMC Market Structure`, `Order Blocks & FVG`, and `Liquidity Sweeps & Turtle Soup`, each exposing `bullishEvidence`, `bearishEvidence`, `confirmed`, `unconfirmedConditions`, `dataQuality`, and `explanation`.
+- [x] **MTF7-01**: Analyze all 7 timeframes (`1D`, `4H`, `1H` context; `30M`, `15M` intermediate; `5M` entry evaluation; `1M` supplementary) and render the dedicated Multi-Timeframe Analysis Table (`1D`–`1M`) with Market Direction, BOS/CHoCH, OB Status, FVG Status, Liquidity Sweep Status, Candle Confirmation, Data Quality, and Bias.
+- [x] **PAPER5M-01**: Enforce `5M` closed-candle educational Paper Signal Engine requiring SMC + OB/FVG + Liquidity Sweep (or documented OB/FVG confluence + BOS + MTF/1M alternative evidence), explicit `CONFLICT` vs `WAITING` handling, non-repainting closed candles, and audit decision logging.
+- [x] **PRESET-01**: Configurable `150` SL / `200` TP1 / `300` TP2 / `500` TP3 pip research presets (`1.33R / 2.00R / 3.33R`) with explicit pips vs points vs `$` price-unit breakdown separately for `XAUUSD` (`$0.10/pip`, `$0.01/pt`) and `BTCUSD` (`$10.00/pip` default, `$1.00/pt`, configurable).
+- [x] **UI3-01**: Clean 3-card `THREE INSTITUTIONAL STRATEGY MATRIX`, 7-TF `Multi-Timeframe Analysis Table`, `5M Paper Signal Terminal`, updated `Trade History` headers, and 3-strategy `Historical Backtest (Simulated)` table verified cleanly in headless Chromium.
+
 ---
 *Requirements defined: 2026-12-03*
-*Last updated: 2026-12-12 after Phase 7 verification*
+*Last updated: 2026-12-27 after Phase 8 verification*

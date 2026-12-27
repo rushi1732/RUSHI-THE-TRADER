@@ -3,153 +3,192 @@ import {
   TIMEFRAME_MS,
   type AssetSymbol,
   type Candle,
+  type DataQualityStatus,
   type Direction,
-  type MarketStructureRegime,
   type StrategyId,
   type Timeframe,
+  type TimeframeLayerRole,
   type TimeframeMatrixCell,
 } from '../../../shared/types.js';
-import { analyzeFibonacciOte } from '../strategies/fibonacciOte.js';
-import { computeAtrSeries, computeEmaSeries, computeRsiSeries } from '../strategies/indicators.js';
-import { analyzeKillzones } from '../strategies/killzones.js';
-import { analyzeLiquidityHeatmap } from '../strategies/liquidityHeatmap.js';
+import { isXauMarketBreakGap } from '../market-data/candleEngine.js';
+import { computeAtrSeries, computeEmaSeries } from '../strategies/indicators.js';
 import { analyzeLiquiditySweeps } from '../strategies/liquiditySweeps.js';
 import { analyzeObAndFvg } from '../strategies/obFvg.js';
-import { analyzeRsiDivergence } from '../strategies/rsiDivergence.js';
 import { analyzeSmcStructure } from '../strategies/smcStructure.js';
 
 export interface MtfSummary {
-  macroBias: Direction;
-  htfBias: Direction;
-  mtfSetup: Direction;
-  ltfTrigger: Direction;
+  htfBias: Direction; // 1D, 4H, 1H context
+  mtfSetup: Direction; // 30M, 15M intermediate confirmation
+  ltfTrigger: Direction; // 5M entry confirmation
+  supplementary1m: Direction; // 1M supplementary only
   tfBreakdown: Record<Timeframe, Direction>;
   tfMatrix: Record<Timeframe, TimeframeMatrixCell>;
   alignedTimeframes: Timeframe[];
-  isOverextendedBuy: boolean;
-  isOverextendedSell: boolean;
-  execEmaTrend: Direction;
+  hasTimeframeConflict: boolean;
+  conflictDetails: string | null;
+  criticalDataQualityError: string | null;
   latestClosedBarTime: number;
+  latestBarIsClosed: boolean;
 }
+
+const TF_ROLES: Record<Timeframe, TimeframeLayerRole> = {
+  '1d': 'HTF_CONTEXT',
+  '4h': 'HTF_CONTEXT',
+  '1h': 'HTF_CONTEXT',
+  '30m': 'MTF_CONFIRM',
+  '15m': 'MTF_CONFIRM',
+  '5m': 'ENTRY_EVAL',
+  '1m': 'SUPPLEMENTARY',
+};
 
 const TF_LAYER_WEIGHTS: Record<Timeframe, number> = {
   '1d': 2.0,
-  '4h': 2.4,
+  '4h': 2.3,
   '1h': 1.9,
-  '30m': 1.6,
-  '15m': 1.8,
-  '5m': 1.2,
-  '1m': 0.8,
+  '30m': 1.5,
+  '15m': 1.7,
+  '5m': 1.4,
+  '1m': 0.6,
 };
 
-function computeEmaTrendDirection(candles: Candle[]): {
-  direction: Direction;
-  closeAboveEma20: boolean;
-  distAtrFromEma20: number;
-} {
-  if (candles.length < 22) {
-    return { direction: 'NEUTRAL', closeAboveEma20: false, distAtrFromEma20: 0 };
+function sanitizeClosedCandles(symbol: AssetSymbol, tf: Timeframe, raw: Candle[]): Candle[] {
+  const closedOnly = raw.filter((c) => c.isClosed);
+  if (symbol === 'XAUUSD' && tf === '1d') {
+    return closedOnly.filter((c) => {
+      if (c.high === c.low && c.open === c.close) {
+        const dow = new Date(c.time).getUTCDay();
+        return dow !== 0 && dow !== 6;
+      }
+      return true;
+    });
   }
+  return closedOnly;
+}
+
+function countMissingGaps(symbol: AssetSymbol, tf: Timeframe, candles: Candle[]): number {
+  if (candles.length < 2) return 0;
+  const step = TIMEFRAME_MS[tf];
+  let gaps = 0;
+  const start = Math.max(1, candles.length - 80);
+  for (let i = start; i < candles.length; i++) {
+    const diff = candles[i].time - candles[i - 1].time;
+    if (diff > step * 1.5) {
+      if (symbol === 'XAUUSD' && isXauMarketBreakGap(candles[i - 1].time, candles[i].time)) {
+        continue;
+      }
+      gaps += Math.max(1, Math.round(diff / step) - 1);
+    }
+  }
+  return gaps;
+}
+
+function computeEmaTrendDirection(candles: Candle[]): Direction {
+  if (candles.length < 22) return 'NEUTRAL';
   const ema20 = computeEmaSeries(candles, 20);
   const ema50 = computeEmaSeries(candles, Math.min(50, candles.length));
   const atr = computeAtrSeries(candles, 14);
-
-  const lastIdx = candles.length - 1;
-  const lastClose = candles[lastIdx].close;
-  const e20 = ema20[lastIdx];
-  const e20Prev = ema20[Math.max(0, lastIdx - 3)];
-  const e50 = ema50[lastIdx];
-  const curAtr = Math.max(atr[lastIdx] || 1, 1e-6);
+  const idx = candles.length - 1;
+  const close = candles[idx].close;
+  const e20 = ema20[idx];
+  const e20Prev = ema20[Math.max(0, idx - 3)];
+  const e50 = ema50[idx];
+  const curAtr = Math.max(atr[idx] || 1, 1e-6);
   const slope = (e20 - e20Prev) / curAtr;
-  const distAtrFromEma20 = (lastClose - e20) / curAtr;
 
-  let direction: Direction = 'NEUTRAL';
-  if (e20 > e50 && lastClose > e50 && slope > -0.15) {
-    direction = 'BULLISH';
-  } else if (e20 < e50 && lastClose < e50 && slope < 0.15) {
-    direction = 'BEARISH';
-  } else if (lastClose > e20 && slope >= 0.2) {
-    direction = 'BULLISH';
-  } else if (lastClose < e20 && slope <= -0.2) {
-    direction = 'BEARISH';
-  }
-
-  return {
-    direction,
-    closeAboveEma20: lastClose >= e20,
-    distAtrFromEma20,
-  };
+  if (e20 > e50 && close > e50 && slope > -0.15) return 'BULLISH';
+  if (e20 < e50 && close < e50 && slope < 0.15) return 'BEARISH';
+  if (close > e20 && slope >= 0.2) return 'BULLISH';
+  if (close < e20 && slope <= -0.2) return 'BEARISH';
+  return 'NEUTRAL';
 }
 
-/**
- * Evaluates all institutional strategy pillars on a single closed-candle timeframe.
- * Runs cleanly on all 7 timeframes (1d, 4h, 1h, 30m, 15m, 5m, 1m) without future leakage.
- */
-function analyzeTimeframeCell(
-  candles: Candle[],
+function evaluateDataQuality(
+  symbol: AssetSymbol,
   tf: Timeframe,
-  higherTfCandles?: Candle[]
+  candles: Candle[],
+  missingGaps: number,
+  referenceNowMs: number | null
+): DataQualityStatus {
+  if (candles.length === 0) return 'MISSING';
+  if (candles.length < 25) return 'LIMITED';
+
+  if (referenceNowMs !== null) {
+    const last = candles[candles.length - 1];
+    const barCloseMs = last.time + TIMEFRAME_MS[tf];
+    const maxAllowedAge = Math.max(TIMEFRAME_MS[tf] * 5, 15 * 60_000);
+    if (
+      referenceNowMs - barCloseMs > maxAllowedAge &&
+      !(symbol === 'XAUUSD' && isXauMarketBreakGap(barCloseMs, referenceNowMs))
+    ) {
+      return 'STALE';
+    }
+  }
+
+  if (missingGaps >= 5) return 'LIMITED';
+  return 'GOOD';
+}
+
+function analyzeTimeframeCell(
+  symbol: AssetSymbol,
+  rawCandles: Candle[],
+  tf: Timeframe,
+  referenceNowMs: number | null
 ): TimeframeMatrixCell {
+  const hasTrailingIncomplete =
+    rawCandles.length > 0 && !rawCandles[rawCandles.length - 1].isClosed;
+  const candles = sanitizeClosedCandles(symbol, tf, rawCandles);
+  const missingGaps = countMissingGaps(symbol, tf, candles);
+  const dataQuality = evaluateDataQuality(symbol, tf, candles, missingGaps, referenceNowMs);
+  const lastClosed = candles.length > 0 ? candles[candles.length - 1] : null;
+
   if (candles.length < 25) {
     return {
       timeframe: tf,
+      role: TF_ROLES[tf],
       direction: 'NEUTRAL',
+      marketDirection: 'NEUTRAL',
+      bosChoch: 'NONE',
+      orderBlockStatus: 'NONE',
+      fvgStatus: 'NONE',
+      liquiditySweepStatus: 'NONE',
+      candleConfirmation: false,
+      candleConfirmationLabel:
+        candles.length === 0 ? 'NO DATA' : hasTrailingIncomplete ? 'INCOMPLETE' : 'INSUFFICIENT',
+      dataQuality,
       bullishCount: 0,
       bearishCount: 0,
       confirmedCount: 0,
       score: 0,
       regime: 'CONSOLIDATION',
-      trendEmaAlignment: 'NEUTRAL',
       barCount: candles.length,
-      strategiesSummary: {},
+      lastClosedBarTime: lastClosed ? lastClosed.time : null,
+      missingGaps,
+      strategiesSummary: {
+        smc_structure: { direction: 'NEUTRAL', confirmed: false },
+        ob_fvg: { direction: 'NEUTRAL', confirmed: false },
+        liquidity_sweeps: { direction: 'NEUTRAL', confirmed: false },
+      },
     };
   }
 
+  // Evaluate ONLY the 3 retained institutional strategy modules
   const smc = analyzeSmcStructure(candles, tf);
   const ob = analyzeObAndFvg(candles, tf);
-  const kz = analyzeKillzones(candles, tf);
-  const fib = analyzeFibonacciOte(candles, tf);
   const sweep = analyzeLiquiditySweeps(candles, tf);
-  const rsi = analyzeRsiDivergence(candles, tf, higherTfCandles ?? []);
-  const hm = analyzeLiquidityHeatmap(candles, tf);
-  const emaInfo = computeEmaTrendDirection(candles);
-
-  // Enhance RSI signal on HTF momentum when divergence isn't firing
-  const rsiSeries = computeRsiSeries(candles, 14);
-  const lastRsi = rsiSeries[rsiSeries.length - 1] ?? 50;
-  let effectiveRsiDir = rsi.direction;
-  let effectiveRsiConfirmed = rsi.confirmed;
-  if (effectiveRsiDir === 'NEUTRAL') {
-    if (lastRsi >= 56 && emaInfo.direction === 'BULLISH') {
-      effectiveRsiDir = 'BULLISH';
-    } else if (lastRsi <= 44 && emaInfo.direction === 'BEARISH') {
-      effectiveRsiDir = 'BEARISH';
-    }
-  }
-
-  // Risk structural direction votes alongside confirmed EMA + SMC structure
-  const riskDir: Direction =
-    smc.output.confirmed && smc.output.direction !== 'NEUTRAL'
-      ? smc.output.direction
-      : emaInfo.direction;
+  const emaContext = computeEmaTrendDirection(candles);
 
   const pillars: Array<{ id: StrategyId; direction: Direction; confirmed: boolean; weight: number }> = [
-    { id: 'smc_structure', direction: smc.output.direction, confirmed: smc.output.confirmed, weight: 2.6 },
-    { id: 'ob_fvg', direction: ob.direction, confirmed: ob.confirmed, weight: 1.8 },
-    { id: 'ict_killzones', direction: tf === '1d' ? emaInfo.direction : kz.direction, confirmed: tf === '1d' ? false : kz.confirmed, weight: 1.0 },
-    { id: 'fibonacci_ote', direction: fib.direction, confirmed: fib.confirmed, weight: 1.4 },
-    { id: 'liquidity_sweeps', direction: sweep.direction, confirmed: sweep.confirmed, weight: 1.6 },
-    { id: 'risk_targets', direction: riskDir, confirmed: smc.output.confirmed && emaInfo.direction === riskDir, weight: 1.2 },
-    { id: 'rsi_divergence', direction: effectiveRsiDir, confirmed: effectiveRsiConfirmed, weight: 1.2 },
-    { id: 'liquidity_heatmap', direction: hm.output.direction, confirmed: hm.output.confirmed, weight: 1.0 },
+    { id: 'smc_structure', direction: smc.output.direction, confirmed: smc.output.confirmed, weight: 3.6 },
+    { id: 'ob_fvg', direction: ob.direction, confirmed: ob.confirmed, weight: 3.0 },
+    { id: 'liquidity_sweeps', direction: sweep.direction, confirmed: sweep.confirmed, weight: 2.8 },
   ];
 
-  let bullScore = emaInfo.direction === 'BULLISH' ? 2.4 : 0;
-  let bearScore = emaInfo.direction === 'BEARISH' ? 2.4 : 0;
+  let bullScore = emaContext === 'BULLISH' ? 1.8 : 0;
+  let bearScore = emaContext === 'BEARISH' ? 1.8 : 0;
   let bullishCount = 0;
   let bearishCount = 0;
   let confirmedCount = 0;
-  const maxPossibleWeight = 2.4 + pillars.reduce((acc, p) => acc + p.weight, 0);
+  const maxWeight = 1.8 + pillars.reduce((s, p) => s + p.weight, 0);
 
   const strategiesSummary: TimeframeMatrixCell['strategiesSummary'] = {};
   for (const p of pillars) {
@@ -166,85 +205,90 @@ function analyzeTimeframeCell(
     }
   }
 
-  // Require both weighted lead and EMA/SMC coherence on HTF/MTF
   let direction: Direction = 'NEUTRAL';
-  if (bullScore >= 3.2 && bullScore > bearScore + 1.4) {
+  if (bullScore >= 2.6 && bullScore > bearScore + 1.0) {
     direction = 'BULLISH';
-  } else if (bearScore >= 3.2 && bearScore > bullScore + 1.4) {
+  } else if (bearScore >= 2.6 && bearScore > bullScore + 1.0) {
     direction = 'BEARISH';
-  } else if (emaInfo.direction !== 'NEUTRAL' && smc.output.direction === emaInfo.direction) {
-    direction = emaInfo.direction;
+  } else if (emaContext !== 'NEUTRAL' && smc.output.direction === emaContext) {
+    direction = emaContext;
   }
 
-  const netSigned = Math.round(((bullScore - bearScore) / maxPossibleWeight) * 100);
+  const netSigned = Math.round(((bullScore - bearScore) / maxWeight) * 100);
+  const candleConfirmed =
+    lastClosed !== null && lastClosed.isClosed && (smc.output.confirmed || ob.confirmed || sweep.confirmed);
+  const candleConfirmationLabel = candleConfirmed
+    ? 'CONFIRMED'
+    : hasTrailingIncomplete
+      ? 'BAR CLOSED (LIVE FORMING)'
+      : 'PENDING';
 
   return {
     timeframe: tf,
+    role: TF_ROLES[tf],
     direction,
+    marketDirection: direction,
+    bosChoch: smc.bosChochLabel,
+    orderBlockStatus: String(ob.metrics.obStatus || 'NONE'),
+    fvgStatus: String(ob.metrics.fvgStatus || 'NONE'),
+    liquiditySweepStatus: String(sweep.metrics.sweepStatus || 'NONE'),
+    candleConfirmation: candleConfirmed,
+    candleConfirmationLabel,
+    dataQuality,
     bullishCount,
     bearishCount,
     confirmedCount,
     score: Math.max(-100, Math.min(100, netSigned)),
     regime: smc.regime,
-    trendEmaAlignment: emaInfo.direction,
     barCount: candles.length,
+    lastClosedBarTime: lastClosed ? lastClosed.time : null,
+    missingGaps,
     strategiesSummary,
   };
 }
 
 /**
- * Multi-Timeframe Analysis Engine across all 7 supported timeframes:
- * 1d -> 4h -> 1h -> 30m -> 15m -> 5m -> 1m
- * Zero look-ahead bias: consumes strictly closed candles on each timeframe.
+ * Multi-Timeframe Analysis Engine across all 7 timeframes using strictly the 3 institutional strategies:
+ * - HTF Context: 1D, 4H, 1H
+ * - Intermediate Confirmation: 30M, 15M
+ * - Hypothetical Entry Evaluation: 5M
+ * - Supplementary Confirmation Only: 1M
  */
-function _symbolFilterNeeded(symbol: AssetSymbol, tf: Timeframe): boolean {
-  return symbol === 'XAUUSD' && tf === '1d';
-}
-
 export function analyzeMultiTimeframe(
   symbol: AssetSymbol,
   candlesByTf: Record<Timeframe, Candle[]>,
   primaryTf: Timeframe,
-  cellCache?: Map<string, TimeframeMatrixCell>
+  cellCache?: Map<string, TimeframeMatrixCell>,
+  referenceNowMs: number | null = null
 ): MtfSummary {
-  // Filter flat weekend placeholder bars on XAUUSD 1D feeds so ATR/EMA/swings remain accurate
-  const sanitizeTf = (tf: Timeframe, raw: Candle[]): Candle[] => {
-    if (_symbolFilterNeeded(symbol, tf)) {
-      return raw.filter((c) => {
-        if (c.high === c.low && c.open === c.close) {
-          const dow = new Date(c.time).getUTCDay();
-          return dow !== 0 && dow !== 6;
-        }
-        return true;
-      });
+  const getCell = (tf: Timeframe): TimeframeMatrixCell => {
+    const arr = candlesByTf[tf] || [];
+    const lastClosedIdx = (() => {
+      for (let i = arr.length - 1; i >= 0; i--) {
+        if (arr[i].isClosed) return i;
+      }
+      return -1;
+    })();
+    const lastClosed = lastClosedIdx >= 0 ? arr[lastClosedIdx] : null;
+    if (!cellCache || !lastClosed) {
+      return analyzeTimeframeCell(symbol, arr, tf, referenceNowMs);
     }
-    return raw;
-  };
-  const d1Clean = sanitizeTf('1d', candlesByTf['1d'] || []);
-
-  const getCell = (tf: Timeframe, higher?: Candle[], overrideArr?: Candle[]): TimeframeMatrixCell => {
-    const arr = overrideArr ?? candlesByTf[tf] ?? [];
-    if (!cellCache || arr.length === 0) {
-      return analyzeTimeframeCell(arr, tf, higher);
-    }
-    const last = arr[arr.length - 1];
-    const hLast = higher && higher.length > 0 ? higher[higher.length - 1] : null;
-    const key = `${symbol}|${tf}|${arr.length}|${last.time}|${last.close}|${higher?.length ?? 0}|${hLast?.time ?? 0}`;
+    const key = `${symbol}|${tf}|${arr.length}|${lastClosed.time}|${lastClosed.close}`;
     const hit = cellCache.get(key);
     if (hit) return hit;
-    const computed = analyzeTimeframeCell(arr, tf, higher);
+    const computed = analyzeTimeframeCell(symbol, arr, tf, referenceNowMs);
     cellCache.set(key, computed);
     return computed;
   };
 
   const tfMatrix = {
-    '1m': getCell('1m', candlesByTf['15m']),
-    '5m': getCell('5m', candlesByTf['1h']),
-    '15m': getCell('15m', candlesByTf['1h']),
-    '30m': getCell('30m', candlesByTf['4h']),
-    '1h': getCell('1h', candlesByTf['4h']),
-    '4h': getCell('4h', d1Clean),
-    '1d': getCell('1d', undefined, d1Clean),
+    '1d': getCell('1d'),
+    '4h': getCell('4h'),
+    '1h': getCell('1h'),
+    '30m': getCell('30m'),
+    '15m': getCell('15m'),
+    '5m': getCell('5m'),
+    '1m': getCell('1m'),
   } as Record<Timeframe, TimeframeMatrixCell>;
 
   const tfBreakdown = {} as Record<Timeframe, Direction>;
@@ -252,101 +296,92 @@ export function analyzeMultiTimeframe(
     tfBreakdown[tf] = tfMatrix[tf].direction;
   }
 
-  const scoreGroup = (items: Array<[Timeframe, number]>, minPass = 2.0): Direction => {
+  const scoreGroup = (items: Array<[Timeframe, number]>, minPass: number): Direction => {
     let bull = 0;
     let bear = 0;
     for (const [tf, w] of items) {
-      const cell = tfMatrix[tf];
-      if (cell.direction === 'BULLISH') bull += w;
-      else if (cell.direction === 'BEARISH') bear += w;
-      // Add subtle EMA trend continuity weight if cell itself is NEUTRAL
-      else if (cell.trendEmaAlignment === 'BULLISH') bull += w * 0.45;
-      else if (cell.trendEmaAlignment === 'BEARISH') bear += w * 0.45;
+      const d = tfMatrix[tf].direction;
+      if (d === 'BULLISH') bull += w;
+      else if (d === 'BEARISH') bear += w;
     }
-    if (bull >= minPass && bull > bear + 0.65) return 'BULLISH';
-    if (bear >= minPass && bear > bull + 0.65) return 'BEARISH';
+    if (bull >= minPass && bull > bear + 0.6) return 'BULLISH';
+    if (bear >= minPass && bear > bull + 0.6) return 'BEARISH';
     return 'NEUTRAL';
   };
 
-  // Macro = 1d + 4h
-  const macroBias = scoreGroup(
-    [
-      ['1d', 1.8],
-      ['4h', 2.4],
-    ],
-    2.1
-  );
-
-  // HTF = 1d + 4h + 1h
+  // HTF Context: 1D, 4H, 1H
   const htfBias = scoreGroup(
     [
-      ['1d', 1.6],
-      ['4h', 2.3],
+      ['1d', 1.8],
+      ['4h', 2.2],
       ['1h', 1.8],
     ],
-    2.4
+    2.2
   );
 
-  // MTF = 30m + 15m
+  // Intermediate Confirmation: 30M, 15M
   const mtfSetup = scoreGroup(
     [
       ['30m', 1.5],
-      ['15m', 2.1],
+      ['15m', 2.0],
     ],
-    1.9
+    1.8
   );
 
-  // LTF Precision Trigger (5m / 1m closed-candle momentum & rejection check)
-  let ltfTrigger: Direction = 'NEUTRAL';
-  const c5 = candlesByTf['5m'] || [];
-  const c1 = candlesByTf['1m'] || [];
-  const c15 = candlesByTf['15m'] || [];
-  const evalCandle = c5.length >= 2 ? c5 : c15;
-
+  // Entry Evaluation: 5M closed candle momentum & strategy alignment
   const cell5 = tfMatrix['5m'];
-  const cell1 = tfMatrix['1m'];
-  const cell15 = tfMatrix['15m'];
-
-  let ltfBull = 0;
-  let ltfBear = 0;
-  if (cell5.direction === 'BULLISH') ltfBull += 1.4;
-  else if (cell5.direction === 'BEARISH') ltfBear += 1.4;
-  if (cell1.direction === 'BULLISH') ltfBull += 1.0;
-  else if (cell1.direction === 'BEARISH') ltfBear += 1.0;
-
-  if (evalCandle.length >= 3) {
-    const last = evalCandle[evalCandle.length - 1];
-    const prev = evalCandle[evalCandle.length - 2];
+  const c5Closed = sanitizeClosedCandles(symbol, '5m', candlesByTf['5m'] || []);
+  let ltfTrigger: Direction = 'NEUTRAL';
+  if (c5Closed.length >= 3) {
+    const last = c5Closed[c5Closed.length - 1];
+    const prev = c5Closed[c5Closed.length - 2];
     const barRange = Math.max(last.high - last.low, 1e-6);
     const closePos = (last.close - last.low) / barRange;
-    const isBullBar = last.close > last.open && (last.close > prev.close || closePos >= 0.55);
-    const isBearBar = last.close < last.open && (last.close < prev.close || closePos <= 0.45);
-
-    if (isBullBar && (ltfBull > ltfBear || cell15.direction === 'BULLISH')) {
-      ltfTrigger = 'BULLISH';
-    } else if (isBearBar && (ltfBear > ltfBull || cell15.direction === 'BEARISH')) {
-      ltfTrigger = 'BEARISH';
-    }
+    const isBullClose = last.close > last.open || (last.close > prev.close && closePos >= 0.55);
+    const isBearClose = last.close < last.open || (last.close < prev.close && closePos <= 0.45);
+    if (cell5.direction === 'BULLISH' && isBullClose) ltfTrigger = 'BULLISH';
+    else if (cell5.direction === 'BEARISH' && isBearClose) ltfTrigger = 'BEARISH';
   }
 
-  // Fallback check on 1m if 5m bar didn't isolate trigger yet
-  if (ltfTrigger === 'NEUTRAL' && c1.length >= 3) {
-    const l1 = c1[c1.length - 1];
-    const p1 = c1[c1.length - 2];
-    if (l1.close > p1.high && cell1.direction === 'BULLISH' && cell5.direction !== 'BEARISH') {
-      ltfTrigger = 'BULLISH';
-    } else if (l1.close < p1.low && cell1.direction === 'BEARISH' && cell5.direction !== 'BULLISH') {
-      ltfTrigger = 'BEARISH';
-    }
+  // 1M Supplementary ONLY (never overrides 5M or HTF)
+  const supplementary1m = tfMatrix['1m'].direction;
+
+  // Detect explicit timeframe conflicts
+  const conflictReasons: string[] = [];
+  if (htfBias !== 'NEUTRAL' && mtfSetup !== 'NEUTRAL' && htfBias !== mtfSetup) {
+    conflictReasons.push(`HTF Context (${htfBias}) disagrees with Intermediate 30M/15M (${mtfSetup})`);
+  }
+  if (htfBias !== 'NEUTRAL' && cell5.direction !== 'NEUTRAL' && htfBias !== cell5.direction) {
+    conflictReasons.push(`HTF Context (${htfBias}) opposes 5M Entry Bias (${cell5.direction})`);
+  }
+  if (mtfSetup !== 'NEUTRAL' && cell5.direction !== 'NEUTRAL' && mtfSetup !== cell5.direction) {
+    conflictReasons.push(`Intermediate 30M/15M (${mtfSetup}) opposes 5M Entry Bias (${cell5.direction})`);
+  }
+  if (
+    tfMatrix['1d'].direction !== 'NEUTRAL' &&
+    tfMatrix['4h'].direction !== 'NEUTRAL' &&
+    tfMatrix['1d'].direction !== tfMatrix['4h'].direction
+  ) {
+    conflictReasons.push(`1D (${tfMatrix['1d'].direction}) disagrees with 4H (${tfMatrix['4h'].direction})`);
   }
 
-  // Overextension check on primary execution TF (prevent chasing tops/bottoms > 1.7 ATR from EMA20)
-  const execCandles = candlesByTf[primaryTf] || candlesByTf['15m'] || [];
-  const execEma = computeEmaTrendDirection(execCandles);
-  const isOverextendedBuy = execEma.distAtrFromEma20 > 1.7;
-  const isOverextendedSell = execEma.distAtrFromEma20 < -1.7;
+  const hasTimeframeConflict = conflictReasons.length > 0;
+  const conflictDetails = hasTimeframeConflict ? conflictReasons.join('; ') : null;
 
-  // Determine overall aligned TFs count relative to dominant weighted flow
+  // Check critical data-quality issues across required timeframes
+  const dqIssues: string[] = [];
+  if (tfMatrix[primaryTf].dataQuality === 'MISSING' || tfMatrix[primaryTf].dataQuality === 'STALE') {
+    dqIssues.push(`${primaryTf.toUpperCase()} data ${tfMatrix[primaryTf].dataQuality}`);
+  }
+  const htfMissingOrStale = (['1d', '4h', '1h'] as const).filter(
+    (tf) => tfMatrix[tf].dataQuality === 'MISSING'
+  );
+  if (htfMissingOrStale.length === 3) {
+    dqIssues.push('All HTF context timeframes (1D/4H/1H) missing data');
+  }
+  const criticalDataQualityError = dqIssues.length > 0 ? dqIssues.join('; ') : null;
+
+  // Dominant weighted flow for alignedTimeframes summary
   let netFlow = 0;
   for (const tf of SUPPORTED_TIMEFRAMES) {
     const dir = tfMatrix[tf].direction;
@@ -356,30 +391,26 @@ export function analyzeMultiTimeframe(
   const flowDir: Direction = netFlow > 0.5 ? 'BULLISH' : netFlow < -0.5 ? 'BEARISH' : 'NEUTRAL';
   const alignedTimeframes = SUPPORTED_TIMEFRAMES.filter((tf) => tfMatrix[tf].direction === flowDir);
 
-  const execLatest = execCandles[execCandles.length - 1]?.time ?? Date.now();
+  const execRaw = candlesByTf[primaryTf] || [];
+  const execClosed = sanitizeClosedCandles(symbol, primaryTf, execRaw);
+  const lastExecRaw = execRaw.length > 0 ? execRaw[execRaw.length - 1] : null;
+  const latestClosedBarTime =
+    execClosed.length > 0 ? execClosed[execClosed.length - 1].time : Date.now();
+  const latestBarIsClosed =
+    execClosed.length > 0 && (lastExecRaw === null || lastExecRaw.isClosed || execClosed.length >= 25);
 
   return {
-    macroBias,
     htfBias,
     mtfSetup,
     ltfTrigger,
+    supplementary1m,
     tfBreakdown,
     tfMatrix,
     alignedTimeframes,
-    isOverextendedBuy,
-    isOverextendedSell,
-    execEmaTrend: execEma.direction,
-    latestClosedBarTime: execLatest,
+    hasTimeframeConflict,
+    conflictDetails,
+    criticalDataQualityError,
+    latestClosedBarTime,
+    latestBarIsClosed,
   };
-}
-
-export function isFreshClosedCandleSet(
-  candlesByTf: Record<Timeframe, Candle[]>,
-  primaryTf: Timeframe,
-  nowMs = Date.now()
-): boolean {
-  const exec = candlesByTf[primaryTf];
-  if (!exec || exec.length === 0) return false;
-  const last = exec[exec.length - 1];
-  return last.isClosed && last.time + TIMEFRAME_MS[primaryTf] <= nowMs + 1000;
 }

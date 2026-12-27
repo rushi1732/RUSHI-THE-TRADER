@@ -86,16 +86,19 @@ export function MarketOverview({ assets, selectedAsset, onSelectAsset }: MarketO
                 <span className="block text-[10px] uppercase tracking-wider text-slate-400">Signal State</span>
                 <span
                   className={`mt-0.5 inline-flex items-center gap-1 text-xs font-semibold ${
-                    sig.action === 'BUY'
+                    sig.signalStatus === 'BUY'
                       ? 'text-emerald-400'
-                      : sig.action === 'SELL'
+                      : sig.signalStatus === 'SELL'
                         ? 'text-rose-400'
-                        : 'text-amber-300'
+                        : sig.signalStatus === 'CONFLICT'
+                          ? 'text-amber-300'
+                          : 'text-[#e9c273]'
                   }`}
                 >
-                  {sig.action === 'BUY' && <TrendingUp className="h-3.5 w-3.5" />}
-                  {sig.action === 'SELL' && <TrendingDown className="h-3.5 w-3.5" />}
-                  {sig.action === 'WAITING' ? 'WAITING' : sig.action}
+                  {sig.signalStatus === 'BUY' && <TrendingUp className="h-3.5 w-3.5" />}
+                  {sig.signalStatus === 'SELL' && <TrendingDown className="h-3.5 w-3.5" />}
+                  {sig.signalStatus === 'CONFLICT' && <AlertTriangle className="h-3.5 w-3.5" />}
+                  {sig.signalStatus}
                 </span>
               </div>
 

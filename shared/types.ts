@@ -4,13 +4,20 @@ export type Timeframe = '1m' | '5m' | '15m' | '30m' | '1h' | '4h' | '1d';
 
 export const SUPPORTED_ASSETS: readonly AssetSymbol[] = ['XAUUSD', 'BTCUSD'] as const;
 export const SUPPORTED_TIMEFRAMES: readonly Timeframe[] = ['1m', '5m', '15m', '30m', '1h', '4h', '1d'] as const;
+export const ANALYSIS_TIMEFRAMES_DESC: readonly Timeframe[] = ['1d', '4h', '1h', '30m', '15m', '5m', '1m'] as const;
 
+/**
+ * Default hypothetical research reference values (configurable at runtime).
+ * NOT guaranteed or suitable live-trading settings.
+ */
 export const FIXED_TRADE_PIPS = {
   SL: 150,
-  TP1: 300,
-  TP2: 450,
-  TP3: 600,
+  TP1: 200,
+  TP2: 300,
+  TP3: 500,
 } as const;
+
+export const PAPER_EXECUTION_TIMEFRAME: Timeframe = '5m';
 
 export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '1m': 60_000,
@@ -22,11 +29,21 @@ export const TIMEFRAME_MS: Record<Timeframe, number> = {
   '1d': 86_400_000,
 };
 
+export type DataQualityStatus = 'GOOD' | 'LIMITED' | 'STALE' | 'MISSING';
+
 export interface InstrumentPipSpec {
   symbol: AssetSymbol;
   pipSize: number;
+  pointSize: number;
   pricePrecision: number;
   providerRule: string;
+}
+
+export interface ResearchPresetConfig {
+  slPips: number;
+  tp1Pips: number;
+  tp2Pips: number;
+  tp3Pips: number;
 }
 
 export interface RiskProtectionState {
@@ -40,6 +57,10 @@ export interface RiskProtectionState {
   drawdownLocked: boolean;
   tp1ClosePct: number;
   tp2ClosePct: number;
+  slPips: number;
+  tp1Pips: number;
+  tp2Pips: number;
+  tp3Pips: number;
 }
 
 export interface Candle {
@@ -91,29 +112,14 @@ export interface ProviderStatus {
 
 export type Direction = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 
-export type StrategyId =
-  | 'smc_structure'
-  | 'ob_fvg'
-  | 'ict_killzones'
-  | 'fibonacci_ote'
-  | 'liquidity_sweeps'
-  | 'risk_targets'
-  | 'rsi_divergence'
-  | 'liquidity_heatmap';
+/** Strictly the 3 institutional strategies retained in RUSHI THE TRADER */
+export type StrategyId = 'smc_structure' | 'ob_fvg' | 'liquidity_sweeps';
 
-export interface LiquidityCluster {
-  side: 'BSL' | 'SSL';
-  price: number;
-  zoneLow: number;
-  zoneHigh: number;
-  strength: number;
-  touches: number;
-  distanceAbs: number;
-  distancePct: number;
-  label: string;
-  isMagnet: boolean;
-  estimatedFromOhlcv: true;
-}
+export const ACTIVE_STRATEGY_IDS: readonly StrategyId[] = [
+  'smc_structure',
+  'ob_fvg',
+  'liquidity_sweeps',
+] as const;
 
 export interface OrderBlockZone {
   type: 'BULLISH_OB' | 'BEARISH_OB';
@@ -121,6 +127,8 @@ export interface OrderBlockZone {
   high: number;
   barTime: number;
   mitigated: boolean;
+  fresh: boolean;
+  mitigationPct: number;
   invalidated: boolean;
 }
 
@@ -129,8 +137,36 @@ export interface FairValueGap {
   low: number;
   high: number;
   barTime: number;
+  fillPct: number; // 0..100 filled percentage
   mitigated: boolean;
+  fresh: boolean;
   invalidated: boolean;
+}
+
+export interface HypotheticalEntryPlan {
+  direction: 'BUY' | 'SELL';
+  entry: number;
+  entryZoneLow: number;
+  entryZoneHigh: number;
+  stopLoss: number;
+  tp1: number;
+  tp2: number;
+  tp3: number;
+  pipSize: number;
+  slPips: number;
+  tp1Pips: number;
+  tp2Pips: number;
+  tp3Pips: number;
+  slPriceDistance: number;
+  tp1PriceDistance: number;
+  tp2PriceDistance: number;
+  tp3PriceDistance: number;
+  riskRewardTp1: number;
+  riskRewardTp2: number;
+  riskRewardTp3: number;
+  positionUnits: number;
+  riskAmountUsd: number;
+  riskPct: number;
 }
 
 export interface StrategyOutput {
@@ -141,40 +177,22 @@ export interface StrategyOutput {
   weight: number;
   scoreContribution: number;
   evidence: string[];
+  bullishEvidence: string[];
+  bearishEvidence: string[];
+  unconfirmedConditions: string[];
+  dataQuality: DataQualityStatus;
+  explanation: string;
   timeframe: Timeframe;
   signalTimestamp: number;
   metrics: Record<string, string | number | boolean | null>;
   zones?: {
     orderBlocks?: OrderBlockZone[];
     fvgs?: FairValueGap[];
-    oteZone?: { low: number; high: number; level618: number; level705: number; level786: number } | null;
-    liquidityClusters?: LiquidityCluster[];
-    entryPlan?: {
-      direction: 'BUY' | 'SELL';
-      entry: number;
-      entryZoneLow: number;
-      entryZoneHigh: number;
-      stopLoss: number;
-      tp1: number;
-      tp2: number;
-      tp3: number;
-      pipSize: number;
-      slPips: number;
-      tp1Pips: number;
-      tp2Pips: number;
-      tp3Pips: number;
-      structuralInvalidation: number;
-      riskRewardTp1: number;
-      riskRewardTp2: number;
-      riskRewardTp3: number;
-      positionUnits: number;
-      riskAmountUsd: number;
-      riskPct: number;
-    } | null;
   };
 }
 
 export type SignalAction = 'BUY' | 'SELL' | 'WAITING';
+export type SignalStatus = 'BUY' | 'SELL' | 'WAITING' | 'CONFLICT';
 
 export type MarketStructureRegime =
   | 'BULLISH_TREND'
@@ -198,35 +216,53 @@ export interface SignalGateCheck {
   detail: string;
 }
 
+export type TimeframeLayerRole = 'HTF_CONTEXT' | 'MTF_CONFIRM' | 'ENTRY_EVAL' | 'SUPPLEMENTARY';
+
 export interface TimeframeMatrixCell {
   timeframe: Timeframe;
+  role: TimeframeLayerRole;
   direction: Direction;
+  marketDirection: Direction;
+  bosChoch: string;
+  orderBlockStatus: string;
+  fvgStatus: string;
+  liquiditySweepStatus: string;
+  candleConfirmation: boolean;
+  candleConfirmationLabel: string;
+  dataQuality: DataQualityStatus;
   bullishCount: number;
   bearishCount: number;
   confirmedCount: number;
   score: number; // signed directional intensity -100..+100
   regime: MarketStructureRegime;
-  trendEmaAlignment: Direction;
   barCount: number;
+  lastClosedBarTime: number | null;
+  missingGaps: number;
   strategiesSummary: Partial<Record<StrategyId, { direction: Direction; confirmed: boolean }>>;
 }
 
 export interface ConfluenceSignal {
   symbol: AssetSymbol;
   action: SignalAction;
+  signalStatus: SignalStatus;
   statusLabel: string;
-  confluenceScore: number; // 0-100, strictly NOT win probability
+  reasonForSignal: string;
+  strategyConfirmationSummary: string;
+  alternativeLiquidityEvidence: string | null;
+  confluenceScore: number; // 0-100 alignment intensity, strictly NOT win probability
   scoreDisclaimer: string;
   direction: Direction;
-  timeframe: Timeframe;
-  htfBias: Direction;
-  mtfSetup: Direction;
-  ltfTrigger: Direction;
+  timeframe: Timeframe; // Always '5m' for final educational paper setup
+  htfBias: Direction; // 1D, 4H, 1H context
+  mtfSetup: Direction; // 30M, 15M intermediate confirmation
+  ltfTrigger: Direction; // 5M entry confirmation
+  supplementary1m: Direction; // 1M supplementary only
   timeframeMatrix?: Record<Timeframe, TimeframeMatrixCell>;
   alignedTimeframes?: Timeframe[];
+  hasTimeframeConflict: boolean;
+  conflictDetails: string | null;
   marketStructure: MarketStructureRegime;
   activeSession: TradingSessionName;
-  inKillzone: boolean;
   signalTime: number;
   entryPrice: number | null;
   entryZoneLow: number | null;
@@ -240,6 +276,9 @@ export interface ConfluenceSignal {
   tp1Pips: number;
   tp2Pips: number;
   tp3Pips: number;
+  rrTp1: number;
+  rrTp2: number;
+  rrTp3: number;
   riskRewardRatio: number | null;
   positionUnits: number | null;
   riskAmountUsd: number | null;

@@ -40,10 +40,18 @@ export function ActiveTradePanel({
     ? activeTrade.realizedPnlUsd + activeTrade.unrealizedPnlUsd
     : 0;
   const pipSize = pipSpec?.pipSize ?? (symbol === 'XAUUSD' ? 0.1 : 10.0);
-  const tradeSlPips = activeTrade?.slPips || FIXED_TRADE_PIPS.SL;
-  const tradeTp1Pips = activeTrade?.tp1Pips || tradeSlPips * 2;
-  const tradeTp2Pips = activeTrade?.tp2Pips || tradeSlPips * 3;
-  const tradeTp3Pips = activeTrade?.tp3Pips || tradeSlPips * 4;
+  const pointSize = pipSpec?.pointSize ?? (symbol === 'XAUUSD' ? 0.01 : 1.0);
+  const presetSlPips = riskProtection?.slPips ?? FIXED_TRADE_PIPS.SL;
+  const presetTp1Pips = riskProtection?.tp1Pips ?? FIXED_TRADE_PIPS.TP1;
+  const presetTp2Pips = riskProtection?.tp2Pips ?? FIXED_TRADE_PIPS.TP2;
+  const presetTp3Pips = riskProtection?.tp3Pips ?? FIXED_TRADE_PIPS.TP3;
+  const tradeSlPips = activeTrade?.slPips || presetSlPips;
+  const tradeTp1Pips = activeTrade?.tp1Pips || presetTp1Pips;
+  const tradeTp2Pips = activeTrade?.tp2Pips || presetTp2Pips;
+  const tradeTp3Pips = activeTrade?.tp3Pips || presetTp3Pips;
+  const rr1 = Number((tradeTp1Pips / Math.max(1, tradeSlPips)).toFixed(2));
+  const rr2 = Number((tradeTp2Pips / Math.max(1, tradeSlPips)).toFixed(2));
+  const rr3 = Number((tradeTp3Pips / Math.max(1, tradeSlPips)).toFixed(2));
   const remPct =
     activeTrade && activeTrade.positionUnits > 0
       ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)
@@ -108,7 +116,7 @@ export function ActiveTradePanel({
             No active paper position for {symbol}.
           </p>
           <p className="mt-1 text-[11px] text-slate-400">
-            Risk Rules: Max {FIXED_TRADE_PIPS.SL}p SL (1R) · 2R/3R/4R Targets (up to +{FIXED_TRADE_PIPS.TP1}/+{FIXED_TRADE_PIPS.TP2}/+{FIXED_TRADE_PIPS.TP3}p) · 1 pip = ${pipSize.toFixed(2)}
+            Research Preset: SL {presetSlPips}p (${(presetSlPips * pipSize).toFixed(2)}) · TP1 +{presetTp1Pips}p ({Number((presetTp1Pips / Math.max(1, presetSlPips)).toFixed(2))}R) / TP2 +{presetTp2Pips}p ({Number((presetTp2Pips / Math.max(1, presetSlPips)).toFixed(2))}R) / TP3 +{presetTp3Pips}p ({Number((presetTp3Pips / Math.max(1, presetSlPips)).toFixed(2))}R) · 1 pip = ${pipSize.toFixed(2)} · 1 pt = ${pointSize.toFixed(2)}
           </p>
           {riskProtection && (
             <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-[10px]">
@@ -203,7 +211,7 @@ export function ActiveTradePanel({
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
               <span className="block text-[10px] text-slate-400">
-                TP1 (+{tradeTp1Pips}p · 2R) {activeTrade.tp1HitAt ? '[HIT]' : ''}
+                TP1 (+{tradeTp1Pips}p · {rr1}R) {activeTrade.tp1HitAt ? '[HIT]' : ''}
               </span>
               <span className="font-mono-num block font-semibold text-emerald-400">
                 {formatPrice(activeTrade.tp1, symbol)}
@@ -214,7 +222,7 @@ export function ActiveTradePanel({
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
               <span className="block text-[10px] text-slate-400">
-                TP2 (+{tradeTp2Pips}p · 3R) {activeTrade.tp2HitAt ? '[HIT]' : ''}
+                TP2 (+{tradeTp2Pips}p · {rr2}R) {activeTrade.tp2HitAt ? '[HIT]' : ''}
               </span>
               <span className="font-mono-num block font-semibold text-emerald-400">
                 {formatPrice(activeTrade.tp2, symbol)}
@@ -225,7 +233,7 @@ export function ActiveTradePanel({
             </div>
             <div className="border border-[#182336] bg-[#080d17] p-2.5">
               <span className="block text-[10px] text-slate-400">
-                TP3 (+{tradeTp3Pips}p · 4R) {activeTrade.tp3HitAt ? '[HIT]' : '(CLOSES)'}
+                TP3 (+{tradeTp3Pips}p · {rr3}R) {activeTrade.tp3HitAt ? '[HIT]' : '(CLOSES)'}
               </span>
               <span className="font-mono-num block font-semibold text-emerald-300">
                 {formatPrice(activeTrade.tp3, symbol)}

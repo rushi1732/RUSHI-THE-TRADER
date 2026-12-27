@@ -11,6 +11,7 @@
 | 5. Acceptance Tests & Browser Audit | 1/1 | Complete | 2026-12-03 |
 | 6. Fixed SL (150p) & Multi-Target (300/450/600p) Engine | 1/1 | Complete | 2026-12-03 |
 | 7. All-7-Timeframe (1D–1M) 8-Strategy Consensus & SL Reduction | 1/1 | Complete | 2026-12-12 |
+| 8. Three-Strategy Institutional Matrix, 7-TF Table & 5M Paper Engine | 1/1 | Complete | 2026-12-27 |
 
 ### Phase 6: Fixed SL (150 Pips) & Multi-Target (300/450/600 Pips) Engine
 **Goal**: Enforce fixed 150-pip SL (1R) and 300/450/600-pip TP1/TP2/TP3 (2R/3R/4R) with instrument-specific pip definitions, structural SL compatibility validation, daily loss & drawdown caps, enhanced chart overlays, and TP1/TP2/TP3/SL backtest hit rates.
@@ -31,3 +32,13 @@
   2. Counter-macro setups opposing strong `1d`/`4h` structure, overextended ATR chases (>1.7x ATR), unconfirmed OB/FVG/OTE bounces, and `<0.75R` opposing liquidity walls are rejected cleanly.
   3. Sub-10p noise hints fall back cleanly to valid structural swings within `[50p/60p, 150p]` cap, while `BtcProvider` supplies 300–500 native bars across all 7 timeframes and `XauProvider` sanitizes flat weekend daily bars.
   4. Confluence panel and Strategy Grid render the 7-TF matrix transparently with zero console/page errors or responsive horizontal overflow across `320px`–`1920px`.
+
+### Phase 8: Three-Strategy Institutional Matrix, 7-TF Table & 5M Paper Engine
+**Goal**: Streamline the platform to strictly 3 institutional strategies (`SMC Market Structure`, `Order Blocks & FVG`, `Liquidity Sweeps & Turtle Soup`), provide a dedicated 7-timeframe analysis table (`1D`–`1M`), enforce closed-candle `5M` educational paper signals with explicit `WAITING`/`CONFLICT` states, and expose configurable `150/200/300/500`p research presets distinguishing pips, points, and price units across `XAUUSD` and `BTCUSD`.
+**Depends on**: Phase 7
+**Requirements**: STRAT3-01, MTF7-01, PAPER5M-01, PRESET-01, UI3-01
+**Success Criteria**:
+  1. Strictly the 3 required strategies (`smc_structure`, `ob_fvg`, `liquidity_sweeps`) exist in code, tests, backtester, and UI (`THREE INSTITUTIONAL STRATEGY MATRIX` + 3 cards only; the 5 unwanted strategies and heatmap removed completely).
+  2. Multi-Timeframe Analysis Table independently evaluates all 7 timeframes (`1D`–`1M`) displaying Market Direction, BOS/CHoCH, Order Block Status, FVG Status, Liquidity Sweep Status, Candle Confirmation, Data Quality, and Bias.
+  3. Final Paper Signal Terminal strictly evaluates `5M` closed candles, surfaces `WAITING` vs `CONFLICT` vs `BUY`/`SELL`, logs every decision, and prevents incomplete-candle or stale/missing-data signals.
+  4. Configurable `150/200/300/500`p (`1.33R/2.00R/3.33R`) research presets distinguish pips, points, and `$` price units separately for `XAUUSD` (`$0.10/pip`, `$0.01/pt`) and `BTCUSD` (`$10.00/pip` default, `$1.00/pt`, configurable) without implying live profit guarantees.

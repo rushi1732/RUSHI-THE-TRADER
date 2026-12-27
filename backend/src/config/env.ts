@@ -30,6 +30,10 @@ export interface AppConfig {
   paperMaxDrawdownPct: number;
   paperTp1ClosePct: number;
   paperTp2ClosePct: number;
+  defaultSlPips: number;
+  defaultTp1Pips: number;
+  defaultTp2Pips: number;
+  defaultTp3Pips: number;
   xauPipSize: number;
   btcPipSizeDefault: number;
   btcProviderPipSizes: Record<string, number>;
@@ -121,6 +125,10 @@ export function loadConfig(): AppConfig {
     paperMaxDrawdownPct: maxDrawdownPct,
     paperTp1ClosePct: tp1ClosePct,
     paperTp2ClosePct: tp2ClosePct,
+    defaultSlPips: Math.round(parsePositiveNumber(process.env.PAPER_SL_PIPS, 150)),
+    defaultTp1Pips: Math.round(parsePositiveNumber(process.env.PAPER_TP1_PIPS, 200)),
+    defaultTp2Pips: Math.round(parsePositiveNumber(process.env.PAPER_TP2_PIPS, 300)),
+    defaultTp3Pips: Math.round(parsePositiveNumber(process.env.PAPER_TP3_PIPS, 500)),
     xauPipSize: parsePositiveNumber(process.env.XAUUSD_PIP_SIZE, 0.1),
     btcPipSizeDefault: parsePositiveNumber(process.env.BTCUSD_PIP_SIZE, 10.0),
     btcProviderPipSizes: parseProviderPipMap(process.env.BTCUSD_PROVIDER_PIP_MAP),
@@ -152,8 +160,9 @@ export function getInstrumentPipSpec(
     return {
       symbol: 'XAUUSD',
       pipSize,
+      pointSize: 0.01,
       pricePrecision: 2,
-      providerRule: `$${pipSize.toFixed(2)}/pip ($0.01 precision)`,
+      providerRule: `$${pipSize.toFixed(2)}/pip · $0.01/pt ($0.01 precision)`,
     };
   }
 
@@ -169,8 +178,9 @@ export function getInstrumentPipSpec(
   return {
     symbol: 'BTCUSD',
     pipSize,
+    pointSize: 1.0,
     pricePrecision: 2,
-    providerRule: `$${pipSize.toFixed(2)}/pip (${matchedKey ? `${matchedKey} spec` : 'configured spec'})`,
+    providerRule: `$${pipSize.toFixed(2)}/pip · $1.00/pt (${matchedKey ? `${matchedKey} spec` : 'configured spec'})`,
   };
 }
 

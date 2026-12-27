@@ -1,5 +1,5 @@
 import {
-  FIXED_TRADE_PIPS,
+  PAPER_EXECUTION_TIMEFRAME,
   SUPPORTED_ASSETS,
   SUPPORTED_TIMEFRAMES,
   type AssetSnapshot,
@@ -11,6 +11,7 @@ import {
   type NotificationItem,
   type PaperTrade,
   type ProviderStatus,
+  type ResearchPresetConfig,
   type SystemLogItem,
   type TerminalBootstrapState,
   type Timeframe,
@@ -19,6 +20,7 @@ import { runWalkForwardBacktest } from './backtest/backtester.js';
 import { config, getInstrumentPipSpec } from './config/env.js';
 import type { TerminalDatabase } from './db/database.js';
 import { evaluateConfluence } from './engine/confluenceEngine.js';
+import { getMarketSessionLabel } from './engine/sessionHelper.js';
 import { MarketDataService, hasEnoughBarsForAnalysis } from './market-data/marketDataService.js';
 import { NotificationService } from './notifications/notificationService.js';
 import { PaperTradeEngine } from './trading/paperTradeEngine.js';
@@ -37,9 +39,14 @@ export class TerminalOrchestrator {
     XAUUSD: false,
     BTCUSD: false,
   };
+  /** Final educational paper trading setup strictly uses 5m timeframe */
   private readonly engineTimeframe: Record<AssetSymbol, Timeframe> = {
-    XAUUSD: '15m',
-    BTCUSD: '15m',
+    XAUUSD: PAPER_EXECUTION_TIMEFRAME,
+    BTCUSD: PAPER_EXECUTION_TIMEFRAME,
+  };
+  private readonly lastDecisionLogKey: Record<AssetSymbol, string> = {
+    XAUUSD: '',
+    BTCUSD: '',
   };
   private sink: BroadcastSink = { broadcast: () => {} };
   private evalTimer: NodeJS.Timeout | null = null;
@@ -60,7 +67,6 @@ export class TerminalOrchestrator {
           history: this.db.getTradeHistory(100),
           analytics: this.paperEngine.computePaperAnalytics(),
         });
-        // Immediately re-evaluate after confirmed trade closure so state transitions back to WAITING/ANALYZING
         this.evaluateSymbol(trade.symbol, true);
       },
     });
@@ -74,7 +80,6 @@ export class TerminalOrchestrator {
       onCandleClosed: (symbol, closedCandles) => this.handleCandleClosed(symbol, closedCandles),
       onHealthChange: (symbol, status) => {
         this.sink.broadcast('provider:status', status);
-        // Re-evaluate live entry when feed restores/arms
         this.evaluateSymbol(symbol, status.entryAllowed && this.backtestValidated[symbol]);
       },
     });
@@ -90,11 +95,15 @@ export class TerminalOrchestrator {
   }
 
   async start(): Promise<void> {
-    this.db.insertLog('INFO', 'SYSTEM', 'Orchestrator', 'Starting Institutional Gold & Bitcoin Terminal...');
+    this.db.insertLog(
+      'INFO',
+      'SYSTEM',
+      'Orchestrator',
+      'Starting RUSHI THE TRADER 3-Strategy (7-TF / 5M Paper) Terminal...'
+    );
     await this.marketData.start();
     this.runStartupBacktestsAndArm();
 
-    // Periodic 15s safety evaluation (single active trade lock + bar dedup prevents duplicate entries)
     this.evalTimer = setInterval(() => {
       for (const sym of SUPPORTED_ASSETS) {
         this.evaluateSymbol(sym, true);
@@ -105,7 +114,12 @@ export class TerminalOrchestrator {
   async ensureServerlessReady(): Promise<void> {
     if (!this.serverlessBootPromise) {
       this.serverlessBootPromise = (async () => {
-        this.db.insertLog('INFO', 'SYSTEM', 'Orchestrator', 'Initializing Vercel Serverless Quant Terminal...');
+        this.db.insertLog(
+          'INFO',
+          'SYSTEM',
+          'Orchestrator',
+          'Initializing Vercel Serverless 3-Strategy Terminal...'
+        );
         await this.marketData.startServerless();
         this.runStartupBacktestsAndArm(true);
       })().catch((err) => {
@@ -128,20 +142,34 @@ export class TerminalOrchestrator {
     return out;
   }
 
+  private getCurrentResearchPreset(): ResearchPresetConfig {
+    const riskState = this.paperEngine.getRiskProtectionState();
+    return {
+      slPips: riskState.slPips,
+      tp1Pips: riskState.tp1Pips,
+      tp2Pips: riskState.tp2Pips,
+      tp3Pips: riskState.tp3Pips,
+    };
+  }
+
   private runStartupBacktestsAndArm(fastMode = false): void {
-    // Requirement #12: Run historical backtesting validation BEFORE enabling live paper signals
     const limit = fastMode ? 180 : 450;
     const riskState = this.paperEngine.getRiskProtectionState();
+    const preset = this.getCurrentResearchPreset();
     for (const symbol of SUPPORTED_ASSETS) {
       const allByTf = this.collectClosedCandlesByTf(symbol, 600);
-      const candles15m = allByTf['15m'].slice(-limit);
+      const candles5m = allByTf['5m'].slice(-limit);
       const pipSpec = this.marketData.getProviderStatus(symbol).pipSpec;
-      const report = runWalkForwardBacktest(symbol, '15m', candles15m, {
+      const report = runWalkForwardBacktest(symbol, PAPER_EXECUTION_TIMEFRAME, candles5m, {
         initialBalance: config.paperInitialBalanceUsd,
         pipSize: pipSpec.pipSize,
         tp1ClosePct: riskState.tp1ClosePct,
         tp2ClosePct: riskState.tp2ClosePct,
         maxRiskPerTradeUsd: riskState.maxRiskPerTradeUsd,
+        slPips: preset.slPips,
+        tp1Pips: preset.tp1Pips,
+        tp2Pips: preset.tp2Pips,
+        tp3Pips: preset.tp3Pips,
         candlesByTf: allByTf,
       });
       this.db.saveBacktest(report);
@@ -150,7 +178,7 @@ export class TerminalOrchestrator {
         'INFO',
         symbol,
         'Backtester',
-        `Startup 150/300/450/600p validation backtest complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper engine armed`
+        `Startup 5M (${preset.slPips}/${preset.tp1Pips}/${preset.tp2Pips}/${preset.tp3Pips}p) 3-strategy validation complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper engine armed`
       );
       this.evaluateSymbol(symbol, true);
     }
@@ -169,30 +197,44 @@ export class TerminalOrchestrator {
     return this.engineTimeframe[symbol];
   }
 
-  setEngineTimeframe(symbol: AssetSymbol, tf: Timeframe): ConfluenceSignal {
-    this.engineTimeframe[symbol] = tf;
-    this.db.insertLog('INFO', symbol, 'Orchestrator', `Signal execution timeframe set to ${tf}`);
+  /** Educational Paper Trading engine strictly evaluates on 5M after analyzing all 7 timeframes */
+  setEngineTimeframe(symbol: AssetSymbol, _tf: Timeframe): ConfluenceSignal {
+    this.engineTimeframe[symbol] = PAPER_EXECUTION_TIMEFRAME;
+    this.db.insertLog(
+      'INFO',
+      symbol,
+      'Orchestrator',
+      'Paper signal engine locked to 5M closed-candle evaluation (analyzing all 7 timeframes)'
+    );
     return this.evaluateSymbol(symbol, true);
   }
 
   private buildInitialWaitingSignal(symbol: AssetSymbol): ConfluenceSignal {
     const pipSpec = getInstrumentPipSpec(symbol);
+    const preset = this.getCurrentResearchPreset();
+    const now = Date.now();
     return {
       symbol,
       action: 'WAITING',
-      statusLabel: 'WAITING FOR VALID ENTRY ZONE',
+      signalStatus: 'WAITING',
+      statusLabel: 'WAITING',
+      reasonForSignal: 'Awaiting closed candles across all 7 timeframes before generating a 5M paper analysis.',
+      strategyConfirmationSummary: '0/3 Strategies Confirmed (WAITING)',
+      alternativeLiquidityEvidence: null,
       confluenceScore: 0,
       scoreDisclaimer:
-        'Confluence score (0-100) measures multi-strategy alignment intensity only — it does NOT represent win probability.',
+        'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',
       direction: 'NEUTRAL',
-      timeframe: '15m',
+      timeframe: PAPER_EXECUTION_TIMEFRAME,
       htfBias: 'NEUTRAL',
       mtfSetup: 'NEUTRAL',
       ltfTrigger: 'NEUTRAL',
+      supplementary1m: 'NEUTRAL',
+      hasTimeframeConflict: false,
+      conflictDetails: null,
       marketStructure: 'CONSOLIDATION',
-      activeSession: 'OFF_SESSION',
-      inKillzone: false,
-      signalTime: Date.now(),
+      activeSession: getMarketSessionLabel(now),
+      signalTime: now,
       entryPrice: null,
       entryZoneLow: null,
       entryZoneHigh: null,
@@ -201,10 +243,13 @@ export class TerminalOrchestrator {
       tp2: null,
       tp3: null,
       pipSize: pipSpec.pipSize,
-      slPips: FIXED_TRADE_PIPS.SL,
-      tp1Pips: FIXED_TRADE_PIPS.TP1,
-      tp2Pips: FIXED_TRADE_PIPS.TP2,
-      tp3Pips: FIXED_TRADE_PIPS.TP3,
+      slPips: preset.slPips,
+      tp1Pips: preset.tp1Pips,
+      tp2Pips: preset.tp2Pips,
+      tp3Pips: preset.tp3Pips,
+      rrTp1: Number((preset.tp1Pips / Math.max(1, preset.slPips)).toFixed(2)),
+      rrTp2: Number((preset.tp2Pips / Math.max(1, preset.slPips)).toFixed(2)),
+      rrTp3: Number((preset.tp3Pips / Math.max(1, preset.slPips)).toFixed(2)),
       riskRewardRatio: null,
       positionUnits: null,
       riskAmountUsd: null,
@@ -215,7 +260,6 @@ export class TerminalOrchestrator {
   }
 
   private handleTick(quote: LiveQuote, updatedCandles: Candle[], status: ProviderStatus): void {
-    // 1. Update active trade mark-to-market & milestone checks using unified quote price
     const active = this.paperEngine.getActiveTrade(quote.symbol);
     if (active) {
       const execPrice = active.side === 'BUY' ? quote.ask || quote.mid : quote.bid || quote.mid;
@@ -238,8 +282,6 @@ export class TerminalOrchestrator {
   }
 
   private handleCandleClosed(symbol: AssetSymbol, closedCandles: Candle[]): void {
-    // Also evaluate active trade against closed bar high/low conservatively (in case a fast wick occurred between poll ticks)
-    const tf = this.engineTimeframe[symbol];
     const bar1m = closedCandles.find((c) => c.timeframe === '1m');
     if (bar1m && this.paperEngine.getActiveTrade(symbol)) {
       this.paperEngine.processMarketUpdate(symbol, {
@@ -251,7 +293,7 @@ export class TerminalOrchestrator {
       });
     }
 
-    if (closedCandles.some((c) => c.timeframe === tf || c.timeframe === '5m' || c.timeframe === '1m')) {
+    if (closedCandles.some((c) => c.timeframe === '5m' || c.timeframe === '1m')) {
       this.evaluateSymbol(symbol, true);
     }
   }
@@ -259,22 +301,25 @@ export class TerminalOrchestrator {
   evaluateSymbol(symbol: AssetSymbol, allowNewEntry: boolean): ConfluenceSignal {
     const providerStatus = this.marketData.getProviderStatus(symbol);
     const quote = this.marketData.getLatestQuote(symbol);
-    const primaryTf = this.engineTimeframe[symbol];
+    const primaryTf = PAPER_EXECUTION_TIMEFRAME;
 
     const closedByTf = {} as Record<Timeframe, Candle[]>;
     for (const tf of SUPPORTED_TIMEFRAMES) {
       closedByTf[tf] = this.marketData.getClosedCandles(symbol, tf, 350);
     }
 
-    if (!hasEnoughBarsForAnalysis(closedByTf)) {
+    if (closedByTf[primaryTf].length < 25 && !hasEnoughBarsForAnalysis(closedByTf)) {
       const waiting = this.buildInitialWaitingSignal(symbol);
       waiting.timeframe = primaryTf;
       waiting.priceSource = providerStatus.primarySource;
       waiting.statusLabel = providerStatus.entryAllowed
-        ? 'WAITING FOR VALID ENTRY ZONE'
+        ? 'WAITING'
         : providerStatus.health === 'DELAYED'
           ? 'DATA DELAYED'
           : 'DATA DISCONNECTED';
+      waiting.reasonForSignal = providerStatus.entryAllowed
+        ? 'Insufficient closed candle history on 5M timeframe to run 3-strategy evaluation.'
+        : providerStatus.entryBlockedReason || 'Market data unavailable.';
       this.latestSignals[symbol] = waiting;
       return waiting;
     }
@@ -289,8 +334,22 @@ export class TerminalOrchestrator {
       accountBalanceUsd: account.balanceUsd,
       spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
       riskProtection,
+      researchPreset: this.getCurrentResearchPreset(),
       lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
+      referenceNowMs: Date.now(),
     });
+
+    // Log every distinct analysis decision (per closed 5m bar or status change)
+    const decisionKey = `${signal.signalTime}|${signal.signalStatus}|${signal.direction}|${signal.confluenceScore}`;
+    if (this.lastDecisionLogKey[symbol] !== decisionKey) {
+      this.lastDecisionLogKey[symbol] = decisionKey;
+      this.db.insertLog(
+        signal.signalStatus === 'BUY' || signal.signalStatus === 'SELL' ? 'SIGNAL' : 'INFO',
+        symbol,
+        'ThreeStrategyEngine',
+        `5M Decision [${signal.signalStatus}] (Score ${signal.confluenceScore}/100, HTF=${signal.htfBias}, MTF=${signal.mtfSetup}, 1M=${signal.supplementary1m}) — ${signal.reasonForSignal}`
+      );
+    }
 
     this.latestSignals[symbol] = signal;
     this.sink.broadcast('signal:updated', {
@@ -299,37 +358,11 @@ export class TerminalOrchestrator {
       tradeState: this.paperEngine.getTradeState(symbol),
     });
 
-    // Gate: Backtest validated + Data LIVE + No active trade + Valid confirmed signal
+    // Strict single-active-trade entry ONLY from confirmed 5M setup (never on WAITING or CONFLICT)
     const active = this.paperEngine.getActiveTrade(symbol);
     let chosenSignal = signal;
     if (!active) {
       if (allowNewEntry && this.backtestValidated[symbol] && providerStatus.entryAllowed && quote) {
-        if (chosenSignal.action === 'WAITING') {
-          for (const altTf of ['15m', '30m', '1h', '5m'] as const) {
-            if (altTf === primaryTf) continue;
-            const altSig = evaluateConfluence({
-              symbol,
-              closedCandlesByTf: closedByTf,
-              primaryTimeframe: altTf,
-              providerStatus,
-              accountBalanceUsd: account.balanceUsd,
-              spread: quote.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
-              riskProtection,
-              lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
-            });
-            if (altSig.action !== 'WAITING') {
-              this.engineTimeframe[symbol] = altTf;
-              chosenSignal = altSig;
-              this.latestSignals[symbol] = altSig;
-              this.sink.broadcast('signal:updated', {
-                symbol,
-                signal: altSig,
-                tradeState: this.paperEngine.getTradeState(symbol),
-              });
-              break;
-            }
-          }
-        }
         if (chosenSignal.action !== 'WAITING') {
           const execPrice =
             chosenSignal.action === 'BUY' ? quote.ask || quote.mid : quote.bid || quote.mid;
@@ -338,7 +371,10 @@ export class TerminalOrchestrator {
             chosenSignal = {
               ...chosenSignal,
               action: 'WAITING',
-              statusLabel: 'WAITING FOR VALID ENTRY ZONE',
+              signalStatus: 'WAITING',
+              statusLabel: 'WAITING',
+              reasonForSignal:
+                'Hypothetical 5M setup skipped by paper risk guardrail, duplicate-bar guard, or execution-price drift check.',
               entryPrice: null,
               stopLoss: null,
               tp1: null,
@@ -368,7 +404,7 @@ export class TerminalOrchestrator {
     return chosenSignal;
   }
 
-  analyzeForView(symbol: AssetSymbol, timeframe: Timeframe): ConfluenceSignal {
+  analyzeForView(symbol: AssetSymbol, _timeframe: Timeframe): ConfluenceSignal {
     const providerStatus = this.marketData.getProviderStatus(symbol);
     const quote = this.marketData.getLatestQuote(symbol);
     const closedByTf = {} as Record<Timeframe, Candle[]>;
@@ -383,26 +419,40 @@ export class TerminalOrchestrator {
     return evaluateConfluence({
       symbol,
       closedCandlesByTf: closedByTf,
-      primaryTimeframe: timeframe,
+      primaryTimeframe: PAPER_EXECUTION_TIMEFRAME,
       providerStatus,
       accountBalanceUsd: account.balanceUsd,
       spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
       riskProtection,
+      researchPreset: this.getCurrentResearchPreset(),
       lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
+      referenceNowMs: Date.now(),
     });
   }
 
-  runManualBacktest(symbol: AssetSymbol, timeframe: Timeframe): BacktestReport {
+  runManualBacktest(
+    symbol: AssetSymbol,
+    timeframe: Timeframe,
+    presetOverride?: Partial<ResearchPresetConfig>
+  ): BacktestReport {
     const allByTf = this.collectClosedCandlesByTf(symbol, 600);
     const candles = allByTf[timeframe];
     const riskState = this.paperEngine.getRiskProtectionState();
     const pipSpec = this.marketData.getProviderStatus(symbol).pipSpec;
+    const slPips = presetOverride?.slPips ?? riskState.slPips;
+    const tp1Pips = presetOverride?.tp1Pips ?? riskState.tp1Pips;
+    const tp2Pips = presetOverride?.tp2Pips ?? riskState.tp2Pips;
+    const tp3Pips = presetOverride?.tp3Pips ?? riskState.tp3Pips;
     const report = runWalkForwardBacktest(symbol, timeframe, candles, {
       initialBalance: config.paperInitialBalanceUsd,
       pipSize: pipSpec.pipSize,
       tp1ClosePct: riskState.tp1ClosePct,
       tp2ClosePct: riskState.tp2ClosePct,
       maxRiskPerTradeUsd: riskState.maxRiskPerTradeUsd,
+      slPips,
+      tp1Pips,
+      tp2Pips,
+      tp3Pips,
       candlesByTf: allByTf,
     });
     this.db.saveBacktest(report);
@@ -410,7 +460,7 @@ export class TerminalOrchestrator {
       'INFO',
       symbol,
       'Backtester',
-      `Manual ${timeframe} 150/300/450/600p backtest completed: ${report.totalTrades} trades, WR ${report.winRatePct}%, TP1 ${report.tp1HitRatePct}%, SL ${report.slHitRatePct}%, PF ${report.profitFactor}`
+      `Manual ${timeframe} (${slPips}/${tp1Pips}/${tp2Pips}/${tp3Pips}p) 3-strategy backtest completed: ${report.totalTrades} trades, WR ${report.winRatePct}%, TP1 ${report.tp1HitRatePct}%, SL ${report.slHitRatePct}%, PF ${report.profitFactor}`
     );
     this.sink.broadcast('backtest:completed', report);
     return report;

@@ -270,9 +270,9 @@ export function CandlestickChartPanel({
           ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)
           : 0;
       const tradeSlPips = activeTrade.slPips || FIXED_TRADE_PIPS.SL;
-      const tradeTp1Pips = activeTrade.tp1Pips || tradeSlPips * 2;
-      const tradeTp2Pips = activeTrade.tp2Pips || tradeSlPips * 3;
-      const tradeTp3Pips = activeTrade.tp3Pips || tradeSlPips * 4;
+      const tradeTp1Pips = activeTrade.tp1Pips || FIXED_TRADE_PIPS.TP1;
+      const tradeTp2Pips = activeTrade.tp2Pips || FIXED_TRADE_PIPS.TP2;
+      const tradeTp3Pips = activeTrade.tp3Pips || FIXED_TRADE_PIPS.TP3;
       const lines: Array<{ price: number; color: string; title: string; style: LineStyle; width: 1 | 2 }> = [
         {
           price: activeTrade.entryPrice,
@@ -338,9 +338,9 @@ export function CandlestickChartPanel({
   const markPrice = quote?.mid ?? latestBar?.close ?? activeTrade?.entryPrice ?? null;
   const pipSize = providerStatus.pipSpec.pipSize || (symbol === 'XAUUSD' ? 0.1 : 10.0);
   const tradeSlPips = activeTrade?.slPips || FIXED_TRADE_PIPS.SL;
-  const tradeTp1Pips = activeTrade?.tp1Pips || tradeSlPips * 2;
-  const tradeTp2Pips = activeTrade?.tp2Pips || tradeSlPips * 3;
-  const tradeTp3Pips = activeTrade?.tp3Pips || tradeSlPips * 4;
+  const tradeTp1Pips = activeTrade?.tp1Pips || FIXED_TRADE_PIPS.TP1;
+  const tradeTp2Pips = activeTrade?.tp2Pips || FIXED_TRADE_PIPS.TP2;
+  const tradeTp3Pips = activeTrade?.tp3Pips || FIXED_TRADE_PIPS.TP3;
   const remPct =
     activeTrade && activeTrade.positionUnits > 0
       ? Math.round((activeTrade.remainingUnits / activeTrade.positionUnits) * 100)

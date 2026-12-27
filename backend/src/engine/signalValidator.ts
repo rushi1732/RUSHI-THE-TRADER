@@ -1,13 +1,15 @@
 import {
-  FIXED_TRADE_PIPS,
   type AssetSymbol,
   type ConfluenceSignal,
   type Direction,
+  type HypotheticalEntryPlan,
   type MarketStructureRegime,
   type ProviderStatus,
+  type ResearchPresetConfig,
   type RiskProtectionState,
   type SignalAction,
   type SignalGateCheck,
+  type SignalStatus,
   type StrategyOutput,
   type Timeframe,
   type TradingSessionName,
@@ -20,25 +22,22 @@ export interface SignalValidationInput {
   candidateDirection: Direction;
   confluenceScore: number;
   alignedConfirmedCount: number;
-  opposingConfirmedScore: number;
+  strategyConflict: boolean;
   strategies: StrategyOutput[];
   smcRegime: MarketStructureRegime;
   smcStrategy: StrategyOutput;
-  killzoneStrategy: StrategyOutput;
-  riskStrategy: StrategyOutput;
   obStrategy: StrategyOutput;
-  fibStrategy: StrategyOutput;
   sweepStrategy: StrategyOutput;
-  heatmapStrategy: StrategyOutput;
   mtf: MtfSummary;
   providerStatus: ProviderStatus;
   riskProtection?: RiskProtectionState;
+  researchPreset: ResearchPresetConfig;
+  entryPlan: HypotheticalEntryPlan | null;
+  activeSession: TradingSessionName;
   latestClosedBarTime: number;
   lastEmittedSignalBarTime: number | null;
   priceSource: string;
 }
-
-export const CONFLUENCE_THRESHOLD = 60;
 
 export function validateSignalGates(input: SignalValidationInput): ConfluenceSignal {
   const {
@@ -46,105 +45,94 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     primaryTimeframe,
     candidateDirection,
     confluenceScore,
-    alignedConfirmedCount,
-    opposingConfirmedScore,
+    strategyConflict,
     strategies,
     smcRegime,
     smcStrategy,
-    killzoneStrategy,
-    riskStrategy,
     obStrategy,
-    fibStrategy,
     sweepStrategy,
-    heatmapStrategy,
     mtf,
     providerStatus,
     riskProtection,
+    researchPreset,
+    entryPlan,
+    activeSession,
     latestClosedBarTime,
     lastEmittedSignalBarTime,
     priceSource,
   } = input;
 
-  const activeSession = (killzoneStrategy.metrics.session as TradingSessionName) || 'OFF_SESSION';
-  const inKillzone = Boolean(killzoneStrategy.metrics.inKillzone);
-  const entryPlan = riskStrategy.zones?.entryPlan || null;
   const pipSize = providerStatus.pipSpec.pipSize;
+  const rrTp1 = Number((researchPreset.tp1Pips / Math.max(1, researchPreset.slPips)).toFixed(2));
+  const rrTp2 = Number((researchPreset.tp2Pips / Math.max(1, researchPreset.slPips)).toFixed(2));
+  const rrTp3 = Number((researchPreset.tp3Pips / Math.max(1, researchPreset.slPips)).toFixed(2));
 
-  const allTfs = ['1d', '4h', '1h', '30m', '15m', '5m', '1m'] as const;
-  const alignedTfs = allTfs.filter(
-    (tf) => candidateDirection !== 'NEUTRAL' && mtf.tfMatrix[tf].direction === candidateDirection
-  );
-  const opposingTfs = allTfs.filter(
-    (tf) =>
-      candidateDirection !== 'NEUTRAL' &&
-      mtf.tfMatrix[tf].direction !== 'NEUTRAL' &&
-      mtf.tfMatrix[tf].direction !== candidateDirection
-  );
-  const notOverextended =
-    candidateDirection === 'BULLISH'
-      ? !mtf.isOverextendedBuy
-      : candidateDirection === 'BEARISH'
-        ? !mtf.isOverextendedSell
-        : false;
-
-  const hasValidEntryZone =
-    candidateDirection !== 'NEUTRAL' &&
-    notOverextended &&
-    ((obStrategy.direction === candidateDirection && obStrategy.confirmed) ||
-      (fibStrategy.direction === candidateDirection && fibStrategy.confirmed) ||
-      (sweepStrategy.direction === candidateDirection && sweepStrategy.confirmed) ||
-      (mtf.execEmaTrend === candidateDirection &&
-        mtf.mtfSetup === candidateDirection &&
-        (obStrategy.direction === candidateDirection || fibStrategy.direction === candidateDirection)));
-
-  const structureConfirmed =
+  // Condition 1: Valid SMC Market Structure evidence
+  const smcOk =
     candidateDirection !== 'NEUTRAL' &&
     smcRegime !== 'CONSOLIDATION' &&
-    ((smcStrategy.direction === candidateDirection && smcStrategy.confirmed) ||
-      (smcStrategy.direction === candidateDirection &&
-        mtf.htfBias === candidateDirection &&
-        mtf.execEmaTrend === candidateDirection));
+    smcStrategy.direction === candidateDirection &&
+    smcStrategy.confirmed;
 
-  const liquidityConfirmed =
+  // Condition 2: Valid OB/FVG evidence
+  const obFvgOk =
     candidateDirection !== 'NEUTRAL' &&
-    ((sweepStrategy.direction === candidateDirection && sweepStrategy.confirmed) ||
-      (heatmapStrategy.direction === candidateDirection && heatmapStrategy.confirmed));
+    obStrategy.direction === candidateDirection &&
+    obStrategy.confirmed;
 
-  const hasConfirmedTrigger =
+  // Condition 3: Confirmed Liquidity Sweep OR clearly documented alternative evidence
+  const sweepConfirmed =
     candidateDirection !== 'NEUTRAL' &&
-    alignedConfirmedCount >= 3 &&
+    sweepStrategy.direction === candidateDirection &&
+    sweepStrategy.confirmed;
+
+  const hasObFvgConfluence = Boolean(
+    candidateDirection === 'BULLISH'
+      ? obStrategy.metrics.bullConfluence
+      : candidateDirection === 'BEARISH'
+        ? obStrategy.metrics.bearConfluence
+        : false
+  );
+  const bosOrChoch =
+    smcStrategy.metrics.bosDirection === candidateDirection ||
+    smcStrategy.metrics.chochDirection === candidateDirection;
+  const alternativeEvidenceAvailable =
+    !sweepConfirmed &&
+    smcOk &&
+    obFvgOk &&
+    hasObFvgConfluence &&
+    bosOrChoch &&
+    mtf.mtfSetup === candidateDirection &&
+    mtf.supplementary1m === candidateDirection;
+
+  const alternativeLiquidityEvidence = alternativeEvidenceAvailable
+    ? `Alternative evidence documented: Confirmed ${smcStrategy.metrics.bosChochLabel} + ${candidateDirection} OB/FVG overlap confluence + aligned 30M/15M & 1M supplementary confirmation (no Turtle Soup sweep required).`
+    : null;
+
+  const liquidityOrAltOk = sweepConfirmed || alternativeEvidenceAvailable;
+
+  // Condition 4: Closed-candle validation (never incomplete candles)
+  const closedCandleOk =
+    mtf.latestBarIsClosed &&
+    Boolean(smcStrategy.metrics.closedCandleConfirmed || obStrategy.metrics.closedCandleConfirmed || sweepStrategy.metrics.closedCandleConfirmed) &&
     mtf.ltfTrigger === candidateDirection;
 
-  // Hard anti-counter-trend protection across all 7 TFs:
-  // Never oppose strong 1d or 4h trend unless multi-timeframe reversal consensus (>=5/7 TFs + 4h aligned) confirms;
-  // Require >= 4 of 7 TFs aligned with low opposing conflict.
-  const cell1d = mtf.tfMatrix['1d'];
-  const cell4h = mtf.tfMatrix['4h'];
-  const opposingDir: Direction =
-    candidateDirection === 'BULLISH' ? 'BEARISH' : candidateDirection === 'BEARISH' ? 'BULLISH' : 'NEUTRAL';
-  const strongOpposingDaily =
-    candidateDirection !== 'NEUTRAL' &&
-    cell1d.direction === opposingDir &&
-    Math.abs(cell1d.score) >= 30;
-  const strongOpposing4h =
-    candidateDirection !== 'NEUTRAL' &&
-    cell4h.direction === opposingDir &&
-    Math.abs(cell4h.score) >= 22;
+  // Condition 5: No critical data-quality errors
+  const dataQualityOk = providerStatus.entryAllowed && mtf.criticalDataQualityError === null;
 
-  const noMacroCounterTrend =
-    candidateDirection !== 'NEUTRAL' &&
-    !strongOpposing4h &&
-    !strongOpposingDaily &&
-    (mtf.macroBias === candidateDirection || mtf.macroBias === 'NEUTRAL');
+  // Multi-Timeframe Conflict Check (explicit CONFLICT status when timeframes disagree)
+  const hasConflict = mtf.hasTimeframeConflict || strategyConflict;
+  const conflictParts: string[] = [];
+  if (mtf.conflictDetails) conflictParts.push(mtf.conflictDetails);
+  if (strategyConflict) conflictParts.push('Confirmed opposing directions inside the 3 strategy modules');
+  const conflictDetails = conflictParts.length > 0 ? conflictParts.join(' | ') : null;
 
-  const noHtfConflict =
-    noMacroCounterTrend &&
-    (mtf.htfBias === candidateDirection ||
-      (mtf.htfBias === 'NEUTRAL' && mtf.mtfSetup === candidateDirection && alignedTfs.length >= 4)) &&
-    mtf.mtfSetup === candidateDirection &&
-    alignedTfs.length >= 4 &&
-    opposingTfs.length <= 2 &&
-    opposingConfirmedScore <= 14;
+  // Require aligned HTF & MTF (never enter against HTF or MTF)
+  const mtfAlignmentOk =
+    !hasConflict &&
+    candidateDirection !== 'NEUTRAL' &&
+    (mtf.htfBias === candidateDirection || mtf.htfBias === 'NEUTRAL') &&
+    (mtf.mtfSetup === candidateDirection || mtf.mtfSetup === 'NEUTRAL');
 
   const riskProtectionOk =
     !riskProtection || (!riskProtection.dailyLossLocked && !riskProtection.drawdownLocked);
@@ -154,115 +142,136 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
 
   const gates: SignalGateCheck[] = [
     {
-      name: 'Market Data Freshness & Integrity',
-      passed: providerStatus.entryAllowed,
-      detail: providerStatus.entryAllowed
-        ? `Live feed healthy (${providerStatus.primarySource}, ${providerStatus.pipSpec.providerRule})`
-        : providerStatus.entryBlockedReason || 'Data disconnected or delayed',
+      name: '1. SMC Market Structure Evidence',
+      passed: smcOk,
+      detail: smcOk
+        ? `${String(smcStrategy.metrics.bosChochLabel)} (${String(smcStrategy.metrics.swingSequence)}) confirmed`
+        : smcStrategy.unconfirmedConditions[0] || `Structure ${smcRegime.replace(/_/g, ' ')} not confirmed`,
     },
     {
-      name: '7-TF & 8-Strategy Confluence Threshold',
-      passed: confluenceScore >= CONFLUENCE_THRESHOLD,
-      detail: `${confluenceScore}/100 (min ${CONFLUENCE_THRESHOLD}; ${alignedTfs.length}/7 TFs aligned: ${alignedTfs.join(',') || 'none'})`,
+      name: '2. Order Blocks & FVG Evidence',
+      passed: obFvgOk,
+      detail: obFvgOk
+        ? `${String(obStrategy.metrics.obStatus)} | ${String(obStrategy.metrics.fvgStatus)}`
+        : obStrategy.unconfirmedConditions[0] || 'Awaiting confirmed OB/FVG closed-candle reaction',
     },
     {
-      name: '7-Timeframe Macro & HTF Alignment (1D–1M)',
-      passed: noHtfConflict,
-      detail: `Macro(1D/4H)=${mtf.macroBias}, HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}, Aligned=${alignedTfs.length}/7, Opposing=${opposingTfs.length}`,
+      name: '3. Liquidity Sweep / Alternative Evidence',
+      passed: liquidityOrAltOk,
+      detail: sweepConfirmed
+        ? `${String(sweepStrategy.metrics.sweepStatus)} (Turtle Soup / Failed Breakout)`
+        : alternativeLiquidityEvidence ||
+          sweepStrategy.unconfirmedConditions[0] ||
+          'No confirmed BSL/SSL sweep or OB+FVG+BOS+1M alternative evidence',
     },
     {
-      name: 'Market Structure Confirmation',
-      passed: structureConfirmed,
-      detail: structureConfirmed
-        ? `${smcRegime.replace(/_/g, ' ')} + EMA trend confirmed`
-        : `Structure ${smcRegime.replace(/_/g, ' ')} / EMA trend not confirmed in ${candidateDirection} direction`,
+      name: '4. Closed-Candle Validation (5M Entry)',
+      passed: closedCandleOk,
+      detail: closedCandleOk
+        ? `Closed ${primaryTimeframe.toUpperCase()} confirmation (${mtf.ltfTrigger}); 1M supp: ${mtf.supplementary1m}`
+        : `Incomplete or unconfirmed ${primaryTimeframe.toUpperCase()} close (trigger: ${mtf.ltfTrigger}, 1M supp: ${mtf.supplementary1m})`,
     },
     {
-      name: 'Liquidity Conditions',
-      passed: liquidityConfirmed,
-      detail: liquidityConfirmed
-        ? 'Liquidity sweep / magnet pool aligned with trade objective'
-        : 'Liquidity sweep or opposing liquidity draw not yet confirmed',
+      name: '5. Data Quality & Feed Integrity',
+      passed: dataQualityOk,
+      detail: dataQualityOk
+        ? `Feed LIVE (${providerStatus.primarySource}) · ${primaryTimeframe.toUpperCase()} DQ: ${mtf.tfMatrix[primaryTimeframe].dataQuality}`
+        : providerStatus.entryBlockedReason || mtf.criticalDataQualityError || 'Critical data-quality error',
     },
     {
-      name: 'Valid Institutional Entry Zone',
-      passed: hasValidEntryZone,
-      detail: !notOverextended
-        ? `Price overextended >1.7x ATR from EMA20 (${candidateDirection}); awaiting pullback`
-        : hasValidEntryZone
-          ? 'Price inside aligned OB/FVG, OTE pocket, pullback zone, or Turtle Soup sweep reclaim'
-          : 'Price has not reached a confirmed OB/FVG/OTE entry zone',
+      name: 'Multi-Timeframe Agreement (1D–1M)',
+      passed: mtfAlignmentOk,
+      detail: hasConflict
+        ? `CONFLICT: ${conflictDetails}`
+        : `HTF(1D/4H/1H)=${mtf.htfBias}, MTF(30M/15M)=${mtf.mtfSetup}, 5M=${mtf.tfMatrix['5m'].direction}, 1M(supp)=${mtf.supplementary1m}`,
     },
     {
-      name: 'Closed-Candle LTF Trigger Closure (5M/1M)',
-      passed: hasConfirmedTrigger,
-      detail: `Confirmed strategies: ${alignedConfirmedCount}/8, LTF close trigger: ${mtf.ltfTrigger}`,
-    },
-    {
-      name: 'Max 150p SL & 1:2/1:3/1:4 R:R Compatibility',
-      passed: entryPlan !== null && riskStrategy.confirmed,
-      detail: entryPlan
-        ? `SL ${entryPlan.stopLoss} (-${entryPlan.slPips}p / <=150p max) fits invalidation ${entryPlan.structuralInvalidation} | TP1 +${entryPlan.tp1Pips}p / TP2 +${entryPlan.tp2Pips}p / TP3 +${entryPlan.tp3Pips}p`
-        : riskStrategy.evidence[0] || 'Structural SL exceeds 150-pip max cap or friction limits',
-    },
-    {
-      name: 'Daily Loss & Drawdown Protection',
-      passed: riskProtectionOk,
-      detail: riskProtectionOk
-        ? 'Within daily loss and max drawdown guardrails'
-        : riskProtection?.dailyLossLocked
-          ? `Max daily loss reached ($${Math.abs(riskProtection.dailyRealizedPnlUsd).toFixed(2)} / $${riskProtection.maxDailyLossUsd.toFixed(2)})`
-          : `Max drawdown cap reached (${riskProtection?.currentDrawdownPct.toFixed(2)}% / ${riskProtection?.maxDrawdownPct.toFixed(2)}%)`,
-    },
-    {
-      name: 'Signal Deduplication',
-      passed: notDuplicateBar,
-      detail: notDuplicateBar
-        ? 'Fresh closed-candle bar evaluation'
-        : 'Signal already emitted for current closed bar',
+      name: 'Risk Limits & Deduplication',
+      passed: riskProtectionOk && notDuplicateBar,
+      detail: !riskProtectionOk
+        ? 'Daily loss or max drawdown research limit reached'
+        : !notDuplicateBar
+          ? 'Already evaluated/logged for current closed 5M candle'
+          : `Preset ${researchPreset.slPips}p SL / ${researchPreset.tp1Pips}/${researchPreset.tp2Pips}/${researchPreset.tp3Pips}p TP (${rrTp1}/${rrTp2}/${rrTp3}R)`,
     },
   ];
 
-  const allPassed = gates.every((g) => g.passed);
+  const allPassed = gates.every((g) => g.passed) && entryPlan !== null;
 
   let action: SignalAction = 'WAITING';
-  let statusLabel = 'WAITING FOR CONFIRMATION';
+  let signalStatus: SignalStatus = 'WAITING';
+  let statusLabel = 'WAITING';
+  let reasonForSignal = '';
 
-  if (!providerStatus.entryAllowed) {
+  if (!dataQualityOk) {
+    signalStatus = 'WAITING';
     statusLabel = providerStatus.health === 'DELAYED' ? 'DATA DELAYED' : 'DATA DISCONNECTED';
+    reasonForSignal =
+      providerStatus.entryBlockedReason ||
+      mtf.criticalDataQualityError ||
+      'Critical market data issue; educational signals paused until integrity is restored.';
   } else if (!riskProtectionOk) {
+    signalStatus = 'WAITING';
     statusLabel = 'RISK LIMIT LOCKOUT';
+    reasonForSignal = 'Configured paper research daily loss or maximum drawdown cap has been reached.';
+  } else if (hasConflict && !allPassed) {
+    signalStatus = 'CONFLICT';
+    statusLabel = 'CONFLICT';
+    reasonForSignal = `Timeframe/strategy disagreement: ${conflictDetails}. Waiting for directional alignment.`;
   } else if (allPassed && entryPlan) {
     action = entryPlan.direction;
-    statusLabel = `CONFIRMED ${entryPlan.direction}`;
-  } else if (!hasValidEntryZone) {
-    statusLabel = 'WAITING FOR VALID ENTRY ZONE';
-  } else if (!riskStrategy.confirmed && confluenceScore >= CONFLUENCE_THRESHOLD) {
-    statusLabel = 'REJECTED — SL > 150P CAP';
+    signalStatus = entryPlan.direction;
+    statusLabel = `CONFIRMED ${entryPlan.direction} (5M PAPER)`;
+    reasonForSignal = `${entryPlan.direction} 5M setup confirmed: ${String(
+      smcStrategy.metrics.bosChochLabel
+    )}, ${String(obStrategy.metrics.obStatus)} / ${String(obStrategy.metrics.fvgStatus)}, and ${
+      sweepConfirmed
+        ? `${String(sweepStrategy.metrics.sweepStatus)} Turtle Soup`
+        : 'documented OB/FVG confluence + BOS + 30M/15M/1M alignment'
+    } (HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}). Educational paper simulation only.`;
   } else {
-    statusLabel = 'WAITING FOR CONFIRMATION';
+    signalStatus = 'WAITING';
+    statusLabel = 'WAITING';
+    const pendingList = gates.filter((g) => !g.passed).map((g) => g.name.replace(/^\d+\.\s*/, ''));
+    reasonForSignal = `Insufficient evidence on closed ${primaryTimeframe.toUpperCase()} candle. Waiting for: ${pendingList.join(
+      ', '
+    )}.`;
   }
 
-  // Strictly suppress fabricated entry/SL/targets when signal is WAITING
+  const confirmedCount = strategies.filter(
+    (s) => candidateDirection !== 'NEUTRAL' && s.direction === candidateDirection && s.confirmed
+  ).length;
+  const strategyConfirmationSummary = sweepConfirmed
+    ? `${confirmedCount}/3 Strategies Confirmed (SMC + OB/FVG + Liquidity Sweep)`
+    : alternativeEvidenceAvailable
+      ? `2/3 Confirmed + Alternative Evidence (OB/FVG Confluence + BOS + MTF/1M)`
+      : `${confirmedCount}/3 Strategies Confirmed (${signalStatus})`;
+
   const approvedPlan = allPassed && entryPlan ? entryPlan : null;
 
   return {
     symbol,
     action,
+    signalStatus,
     statusLabel,
+    reasonForSignal,
+    strategyConfirmationSummary,
+    alternativeLiquidityEvidence,
     confluenceScore,
     scoreDisclaimer:
-      'Confluence score (0-100) measures multi-strategy alignment intensity only — it does NOT represent win probability.',
+      'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',
     direction: candidateDirection,
     timeframe: primaryTimeframe,
     htfBias: mtf.htfBias,
     mtfSetup: mtf.mtfSetup,
     ltfTrigger: mtf.ltfTrigger,
+    supplementary1m: mtf.supplementary1m,
     timeframeMatrix: mtf.tfMatrix,
-    alignedTimeframes: alignedTfs,
+    alignedTimeframes: mtf.alignedTimeframes,
+    hasTimeframeConflict: hasConflict,
+    conflictDetails,
     marketStructure: smcRegime,
     activeSession,
-    inKillzone,
     signalTime: latestClosedBarTime,
     entryPrice: approvedPlan ? approvedPlan.entry : null,
     entryZoneLow: approvedPlan ? approvedPlan.entryZoneLow : null,
@@ -272,10 +281,13 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     tp2: approvedPlan ? approvedPlan.tp2 : null,
     tp3: approvedPlan ? approvedPlan.tp3 : null,
     pipSize,
-    slPips: entryPlan ? entryPlan.slPips : FIXED_TRADE_PIPS.SL,
-    tp1Pips: entryPlan ? entryPlan.tp1Pips : FIXED_TRADE_PIPS.TP1,
-    tp2Pips: entryPlan ? entryPlan.tp2Pips : FIXED_TRADE_PIPS.TP2,
-    tp3Pips: entryPlan ? entryPlan.tp3Pips : FIXED_TRADE_PIPS.TP3,
+    slPips: researchPreset.slPips,
+    tp1Pips: researchPreset.tp1Pips,
+    tp2Pips: researchPreset.tp2Pips,
+    tp3Pips: researchPreset.tp3Pips,
+    rrTp1,
+    rrTp2,
+    rrTp3,
     riskRewardRatio: approvedPlan ? approvedPlan.riskRewardTp3 : null,
     positionUnits: approvedPlan ? approvedPlan.positionUnits : null,
     riskAmountUsd: approvedPlan ? approvedPlan.riskAmountUsd : null,

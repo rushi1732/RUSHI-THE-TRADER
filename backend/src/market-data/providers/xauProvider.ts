@@ -224,7 +224,7 @@ export class XauProvider {
     }
 
     const [m1, m5, h1, d1] = await Promise.all([
-      this.fetchCnbcBars('1M', fastMode ? 1 : 2, '1m'),
+      this.fetchCnbcBars('1M', fastMode ? 3 : 4, '1m'),
       this.fetchCnbcBars('5M', fastMode ? 8 : 14, '5m'),
       this.fetchCnbcBars('1H', fastMode ? 45 : 120, '1h'),
       this.fetchCnbcBars('1D', fastMode ? 220 : 550, '1d'),

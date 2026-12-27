@@ -81,7 +81,7 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
       res.status(400).json({ error: 'Only XAUUSD and BTCUSD are supported.' });
       return;
     }
-    const tf = parseTimeframe(req.body?.timeframe, '15m');
+    const tf = parseTimeframe(req.body?.timeframe, '5m');
     const signal = orchestrator.setEngineTimeframe(symbol, tf);
     res.json({
       symbol,
@@ -112,8 +112,14 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
       res.status(400).json({ error: 'Only XAUUSD and BTCUSD are supported.' });
       return;
     }
-    const tf = parseTimeframe(req.body?.timeframe, '15m');
-    const report = orchestrator.runManualBacktest(symbol, tf);
+    const tf = parseTimeframe(req.body?.timeframe, '5m');
+    const body = (req.body || {}) as Record<string, unknown>;
+    const report = orchestrator.runManualBacktest(symbol, tf, {
+      slPips: typeof body.slPips === 'number' && body.slPips >= 10 ? body.slPips : undefined,
+      tp1Pips: typeof body.tp1Pips === 'number' && body.tp1Pips >= 10 ? body.tp1Pips : undefined,
+      tp2Pips: typeof body.tp2Pips === 'number' && body.tp2Pips >= 10 ? body.tp2Pips : undefined,
+      tp3Pips: typeof body.tp3Pips === 'number' && body.tp3Pips >= 10 ? body.tp3Pips : undefined,
+    });
     res.json(report);
   });
 
@@ -140,6 +146,10 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
       maxDrawdownPct,
       tp1ClosePct,
       tp2ClosePct,
+      slPips,
+      tp1Pips,
+      tp2Pips,
+      tp3Pips,
     } = (req.body || {}) as Record<string, unknown>;
 
     if (typeof btcPipSize === 'number' && btcPipSize > 0) {
@@ -151,6 +161,10 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
       maxDrawdownPct: typeof maxDrawdownPct === 'number' ? maxDrawdownPct : undefined,
       tp1ClosePct: typeof tp1ClosePct === 'number' ? tp1ClosePct : undefined,
       tp2ClosePct: typeof tp2ClosePct === 'number' ? tp2ClosePct : undefined,
+      slPips: typeof slPips === 'number' ? slPips : undefined,
+      tp1Pips: typeof tp1Pips === 'number' ? tp1Pips : undefined,
+      tp2Pips: typeof tp2Pips === 'number' ? tp2Pips : undefined,
+      tp3Pips: typeof tp3Pips === 'number' ? tp3Pips : undefined,
     });
     orchestrator.evaluateSymbol('XAUUSD', false);
     orchestrator.evaluateSymbol('BTCUSD', false);

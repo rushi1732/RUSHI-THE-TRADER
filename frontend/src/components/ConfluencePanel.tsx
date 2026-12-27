@@ -1,19 +1,19 @@
-import { CheckCircle2, Info, Layers, XCircle } from 'lucide-react';
-import { SUPPORTED_TIMEFRAMES, type ConfluenceSignal } from '../../../shared/types';
+import { AlertTriangle, CheckCircle2, Info, Layers, XCircle } from 'lucide-react';
+import type { ConfluenceSignal } from '../../../shared/types';
 
 interface ConfluencePanelProps {
   signal: ConfluenceSignal;
 }
 
-const MATRIX_ORDER = [...SUPPORTED_TIMEFRAMES].reverse(); // 1d -> 4h -> 1h -> 30m -> 15m -> 5m -> 1m
-
 export function ConfluencePanel({ signal }: ConfluencePanelProps) {
   const barColor =
-    signal.confluenceScore >= 70
-      ? 'bg-emerald-500'
-      : signal.confluenceScore >= 50
-        ? 'bg-[#d4a84f]'
-        : 'bg-slate-500';
+    signal.signalStatus === 'CONFLICT'
+      ? 'bg-amber-500'
+      : signal.confluenceScore >= 70
+        ? 'bg-emerald-500'
+        : signal.confluenceScore >= 50
+          ? 'bg-[#d4a84f]'
+          : 'bg-slate-500';
 
   const dirColor = (dir: string) =>
     dir === 'BULLISH'
@@ -28,7 +28,7 @@ export function ConfluencePanel({ signal }: ConfluencePanelProps) {
         <div className="flex items-center gap-2">
           <Layers className="h-4 w-4 text-[#d4a84f]" />
           <h2 className="text-xs font-semibold tracking-wider text-slate-100 uppercase">
-            Confluence Engine ({signal.symbol})
+            Three-Strategy Confirmation ({signal.symbol})
           </h2>
         </div>
         <span className="font-mono-num text-sm font-bold text-white">
@@ -51,73 +51,48 @@ export function ConfluencePanel({ signal }: ConfluencePanelProps) {
           </p>
         </div>
 
-        {/* MTF Alignment Row */}
-        <div className="grid grid-cols-3 gap-2">
-          <div className={`border px-2.5 py-2 text-center ${dirColor(signal.htfBias)}`}>
-            <span className="block text-[10px] uppercase tracking-wider opacity-75">HTF Bias (1D/4H/1H)</span>
-            <span className="mt-0.5 block text-xs font-semibold">{signal.htfBias}</span>
+        {/* 4-Layer Hierarchy: HTF Context / Intermediate / 5M Entry / 1M Supplementary */}
+        <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-4">
+          <div className={`border px-2 py-2 text-center ${dirColor(signal.htfBias)}`}>
+            <span className="block text-[9px] uppercase tracking-wider opacity-75">HTF (1D/4H/1H)</span>
+            <span className="mt-0.5 block text-[11px] font-semibold">{signal.htfBias}</span>
           </div>
-          <div className={`border px-2.5 py-2 text-center ${dirColor(signal.mtfSetup)}`}>
-            <span className="block text-[10px] uppercase tracking-wider opacity-75">MTF Setup (30m/15m)</span>
-            <span className="mt-0.5 block text-xs font-semibold">{signal.mtfSetup}</span>
+          <div className={`border px-2 py-2 text-center ${dirColor(signal.mtfSetup)}`}>
+            <span className="block text-[9px] uppercase tracking-wider opacity-75">MTF (30M/15M)</span>
+            <span className="mt-0.5 block text-[11px] font-semibold">{signal.mtfSetup}</span>
           </div>
-          <div className={`border px-2.5 py-2 text-center ${dirColor(signal.ltfTrigger)}`}>
-            <span className="block text-[10px] uppercase tracking-wider opacity-75">LTF Trigger (5m/1m)</span>
-            <span className="mt-0.5 block text-xs font-semibold">{signal.ltfTrigger}</span>
+          <div className={`border px-2 py-2 text-center ring-1 ring-[#d4a84f]/50 ${dirColor(signal.ltfTrigger)}`}>
+            <span className="block text-[9px] uppercase tracking-wider opacity-85">5M Entry</span>
+            <span className="mt-0.5 block text-[11px] font-semibold">{signal.ltfTrigger}</span>
+          </div>
+          <div className={`border px-2 py-2 text-center ${dirColor(signal.supplementary1m)}`}>
+            <span className="block text-[9px] uppercase tracking-wider opacity-75">1M Supp.</span>
+            <span className="mt-0.5 block text-[11px] font-semibold">{signal.supplementary1m}</span>
           </div>
         </div>
 
-        {/* All-7 Timeframe Strategy Matrix (1D -> 1M) */}
-        {signal.timeframeMatrix && (
-          <div className="border border-[#172235] bg-[#080d17] p-2.5">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-                All-7 Timeframe Consensus (1D – 1M)
-              </span>
-              <span className="font-mono-num text-[10px] font-semibold text-[#e9c273]">
-                {signal.alignedTimeframes ? signal.alignedTimeframes.length : 0} / 7 ALIGNED
-              </span>
-            </div>
-            <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-7">
-              {MATRIX_ORDER.map((tf) => {
-                const cell = signal.timeframeMatrix?.[tf];
-                if (!cell) return null;
-                const isExec = tf === signal.timeframe;
-                const cellTone =
-                  cell.direction === 'BULLISH'
-                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
-                    : cell.direction === 'BEARISH'
-                      ? 'border-rose-500/40 bg-rose-500/10 text-rose-300'
-                      : 'border-[#1c283d] bg-[#0b111d] text-slate-400';
-                const shortDir =
-                  cell.direction === 'BULLISH' ? 'BUY' : cell.direction === 'BEARISH' ? 'SELL' : 'WAIT';
-
-                return (
-                  <div
-                    key={tf}
-                    className={`border px-1.5 py-1.5 text-center ${cellTone} ${
-                      isExec ? 'ring-1 ring-[#d4a84f]/70' : ''
-                    }`}
-                    title={`${tf.toUpperCase()}: ${cell.direction} (${cell.score}) · ${cell.bullishCount} Bull / ${cell.bearishCount} Bear · Regime ${cell.regime}`}
-                  >
-                    <span className="block text-[9px] font-bold tracking-wider uppercase opacity-80">
-                      {tf}
-                    </span>
-                    <span className="mt-0.5 block text-[10px] font-bold">{shortDir}</span>
-                    <span className="font-mono-num block text-[9px] opacity-80">
-                      {cell.score > 0 ? `+${cell.score}` : cell.score}
-                    </span>
-                  </div>
-                );
-              })}
+        {/* Explicit Timeframe Conflict Callout */}
+        {signal.hasTimeframeConflict && signal.conflictDetails && (
+          <div className="flex items-start gap-2 border border-amber-500/45 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-200">
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-400" />
+            <div>
+              <span className="font-semibold uppercase">CONFLICT: </span>
+              <span>{signal.conflictDetails}</span>
             </div>
           </div>
         )}
 
-        {/* 7 Signal Validation Gates */}
+        {/* Documented Alternative Liquidity Evidence */}
+        {signal.alternativeLiquidityEvidence && (
+          <div className="border border-sky-500/35 bg-sky-500/10 px-2.5 py-2 text-[11px] text-sky-200">
+            {signal.alternativeLiquidityEvidence}
+          </div>
+        )}
+
+        {/* Confirmation Gates */}
         <div className="space-y-1.5 border-t border-[#182336] pt-3">
           <span className="block text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-            Signal Validation Gates
+            Required Confirmation Gates
           </span>
           {signal.gates.map((gate) => (
             <div

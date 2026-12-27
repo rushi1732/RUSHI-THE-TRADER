@@ -7,19 +7,16 @@ import {
   type BacktestStrategyMetrics,
   type Candle,
   type ProviderStatus,
+  type ResearchPresetConfig,
   type StrategyId,
   type Timeframe,
+  type TimeframeMatrixCell,
 } from '../../../shared/types.js';
 import { config, getInstrumentPipSpec } from '../config/env.js';
 import { evaluateConfluence } from '../engine/confluenceEngine.js';
 import { aggregateCandles } from '../market-data/candleEngine.js';
-import { analyzeFibonacciOte } from '../strategies/fibonacciOte.js';
-import { analyzeKillzones } from '../strategies/killzones.js';
-import { analyzeLiquidityHeatmap } from '../strategies/liquidityHeatmap.js';
 import { analyzeLiquiditySweeps } from '../strategies/liquiditySweeps.js';
 import { analyzeObAndFvg } from '../strategies/obFvg.js';
-import { analyzeRiskTargets } from '../strategies/riskTargets.js';
-import { analyzeRsiDivergence } from '../strategies/rsiDivergence.js';
 import { analyzeSmcStructure } from '../strategies/smcStructure.js';
 
 interface SimPosition {
@@ -58,7 +55,6 @@ function roundPrice(n: number): number {
 function stepSimPosition(
   pos: SimPosition,
   bar: Candle,
-  slippage: number,
   tp1ClosePct: number,
   tp2ClosePct: number
 ): { closed: boolean; exitPrice: number; exitReason: 'TP3_HIT' | 'SL_HIT' | null } {
@@ -115,18 +111,22 @@ export interface BacktestOptions {
   tp1ClosePct?: number;
   tp2ClosePct?: number;
   maxRiskPerTradeUsd?: number;
+  slPips?: number;
+  tp1Pips?: number;
+  tp2Pips?: number;
+  tp3Pips?: number;
   /** Optional complete multi-timeframe dataset; strictly sliced causally by close timestamp <= barCloseTime */
   candlesByTf?: Partial<Record<Timeframe, Candle[]>>;
 }
 
 /**
- * Walk-Forward Fixed-Pip Historical Backtester (150 SL / 300 TP1 / 450 TP2 / 600 TP3)
+ * Walk-Forward Three-Strategy Historical Backtester
+ * Default configurable research preset: 150 SL / 200 TP1 / 300 TP2 / 500 TP3 pips.
  * STRICT INVARIANTS:
- * - Zero look-ahead bias: at bar index `i`, strategies ONLY receive `candles.slice(0, i + 1)`
- * - Closed-candle confirmation only
+ * - Zero look-ahead bias: at bar index `i`, strategies ONLY receive closed candles up to `barCloseTime`
  * - Entry executes on NEXT bar open (`i + 1`) +/- spread & slippage
  * - Conservative SL-first execution inside ambiguous bars
- * - Anti-martingale sizing (never scales up after a loss)
+ * - Evaluates strictly the 3 institutional strategies (SMC, OB/FVG, Liquidity Sweeps & Turtle Soup)
  */
 export function runWalkForwardBacktest(
   symbol: AssetSymbol,
@@ -145,6 +145,12 @@ export function runWalkForwardBacktest(
   const tp1ClosePct = opts.tp1ClosePct ?? config.paperTp1ClosePct;
   const tp2ClosePct = opts.tp2ClosePct ?? config.paperTp2ClosePct;
   const maxRiskUsd = opts.maxRiskPerTradeUsd ?? config.paperMaxRiskUsd;
+
+  const slPips = Math.max(10, Math.round(opts.slPips ?? config.defaultSlPips ?? FIXED_TRADE_PIPS.SL));
+  const tp1Pips = Math.max(slPips, Math.round(opts.tp1Pips ?? config.defaultTp1Pips ?? FIXED_TRADE_PIPS.TP1));
+  const tp2Pips = Math.max(tp1Pips, Math.round(opts.tp2Pips ?? config.defaultTp2Pips ?? FIXED_TRADE_PIPS.TP2));
+  const tp3Pips = Math.max(tp2Pips, Math.round(opts.tp3Pips ?? config.defaultTp3Pips ?? FIXED_TRADE_PIPS.TP3));
+  const researchPreset: ResearchPresetConfig = { slPips, tp1Pips, tp2Pips, tp3Pips };
 
   const candles = [...candlesInput]
     .filter((c) => c.isClosed)
@@ -167,10 +173,10 @@ export function runWalkForwardBacktest(
       lookaheadFree: true,
       closedCandleOnly: true,
       pipSize,
-      slPips: FIXED_TRADE_PIPS.SL,
-      tp1Pips: FIXED_TRADE_PIPS.TP1,
-      tp2Pips: FIXED_TRADE_PIPS.TP2,
-      tp3Pips: FIXED_TRADE_PIPS.TP3,
+      slPips,
+      tp1Pips,
+      tp2Pips,
+      tp3Pips,
       assumedSpread: spread,
       assumedSlippage: slippage,
       totalFrictionUsd: 0,
@@ -236,9 +242,8 @@ export function runWalkForwardBacktest(
   let activePos: SimPosition | null = null;
   let lastSignalBar: number | null = null;
   let lastSlExitBarIdx = -999;
-  const mtfCellCache = new Map<string, import('../../../shared/types.js').TimeframeMatrixCell>();
+  const mtfCellCache = new Map<string, TimeframeMatrixCell>();
 
-  // Pre-sort optional full 7-TF closed series for O(log n) / causal slicing without look-ahead
   const causalTfSeries: Record<Timeframe, Candle[]> = {
     '1m': [],
     '5m': [],
@@ -265,15 +270,11 @@ export function runWalkForwardBacktest(
 
   const closedResults: BacktestReport['sampleTrades'] = [];
 
+  // Strictly the 3 retained institutional strategies
   const strategySpecs: Array<{ id: StrategyId; name: string }> = [
     { id: 'smc_structure', name: 'SMC Market Structure' },
     { id: 'ob_fvg', name: 'Order Blocks & FVG' },
-    { id: 'ict_killzones', name: 'ICT Killzones & Sessions' },
-    { id: 'fibonacci_ote', name: 'Fibonacci & ICT OTE' },
     { id: 'liquidity_sweeps', name: 'Liquidity Sweeps & Turtle Soup' },
-    { id: 'risk_targets', name: 'Multi-Target Risk-to-Reward' },
-    { id: 'rsi_divergence', name: 'RSI(14) Divergence' },
-    { id: 'liquidity_heatmap', name: 'Liquidity Heatmap (OHLCV Est.)' },
   ];
 
   const stratTracker = new Map<
@@ -304,7 +305,10 @@ export function runWalkForwardBacktest(
     });
   }
 
-  const slDist = FIXED_TRADE_PIPS.SL * pipSize;
+  const slDist = slPips * pipSize;
+  const tp1Dist = tp1Pips * pipSize;
+  const tp2Dist = tp2Pips * pipSize;
+  const tp3Dist = tp3Pips * pipSize;
 
   for (let i = warmup; i < candles.length - 1; i++) {
     const nextBar = candles[i + 1];
@@ -313,7 +317,7 @@ export function runWalkForwardBacktest(
     const barCloseTime = historySlice[historySlice.length - 1].time + TIMEFRAME_MS[timeframe];
 
     if (activePos) {
-      const step = stepSimPosition(activePos, nextBar, slippage, tp1ClosePct, tp2ClosePct);
+      const step = stepSimPosition(activePos, nextBar, tp1ClosePct, tp2ClosePct);
       if (step.closed && step.exitReason) {
         const pnl = roundUsd(activePos.realizedPnlUsd);
         const rMult = Number((pnl / Math.max(activePos.riskUsd, 1e-6)).toFixed(2));
@@ -357,7 +361,7 @@ export function runWalkForwardBacktest(
     for (const spec of strategySpecs) {
       const tr = stratTracker.get(spec.id)!;
       if (tr.pos) {
-        const step = stepSimPosition(tr.pos, nextBar, slippage, tp1ClosePct, tp2ClosePct);
+        const step = stepSimPosition(tr.pos, nextBar, tp1ClosePct, tp2ClosePct);
         if (step.closed) {
           const pnl = roundUsd(tr.pos.realizedPnlUsd);
           const rMult = pnl / Math.max(tr.pos.riskUsd, 1e-6);
@@ -382,7 +386,6 @@ export function runWalkForwardBacktest(
       const src = causalTfSeries[tfKey];
       if (src.length === 0) return [];
       const tfStep = TIMEFRAME_MS[tfKey];
-      // Binary search for last bar whose close timestamp <= barCloseTime
       let lo = 0;
       let hi = src.length - 1;
       let ans = -1;
@@ -399,13 +402,18 @@ export function runWalkForwardBacktest(
       return src.slice(Math.max(0, ans - 219), ans + 1);
     };
 
+    const m1Supplied = sliceCausal('1m');
+    const m5Supplied = sliceCausal('5m');
+    const m15Supplied = sliceCausal('15m');
     const m30Supplied = sliceCausal('30m');
     const h1Supplied = sliceCausal('1h');
     const h4Supplied = sliceCausal('4h');
     const d1Supplied = sliceCausal('1d');
-    const m5Supplied = sliceCausal('5m');
-    const m1Supplied = sliceCausal('1m');
 
+    const m15Agg =
+      m15Supplied.length >= 25
+        ? m15Supplied
+        : aggregateCandles(historySlice, '15m', barCloseTime).filter((c) => c.isClosed);
     const m30Agg =
       m30Supplied.length >= 25
         ? m30Supplied
@@ -425,8 +433,8 @@ export function runWalkForwardBacktest(
 
     const closedByTf: Record<Timeframe, Candle[]> = {
       '1m': m1Supplied.length >= 25 ? m1Supplied : historySlice,
-      '5m': m5Supplied.length >= 25 ? m5Supplied : historySlice,
-      '15m': timeframe === '15m' ? historySlice : sliceCausal('15m').length >= 25 ? sliceCausal('15m') : historySlice,
+      '5m': timeframe === '5m' ? historySlice : m5Supplied.length >= 25 ? m5Supplied : historySlice,
+      '15m': timeframe === '15m' ? historySlice : m15Agg.length >= 25 ? m15Agg : historySlice,
       '30m': m30Agg.length >= 25 ? m30Agg : historySlice,
       '1h': h1Agg.length >= 25 ? h1Agg : historySlice,
       '4h': h4Agg.length >= 15 ? h4Agg : h1Agg.length >= 15 ? h1Agg : historySlice,
@@ -442,6 +450,7 @@ export function runWalkForwardBacktest(
         accountBalanceUsd: Math.min(initialBalance, balance),
         spread,
         slippage,
+        researchPreset,
         lastEmittedSignalBarTime: lastSignalBar,
         mtfCellCache,
       });
@@ -459,16 +468,13 @@ export function runWalkForwardBacktest(
         const entryCost = spread * 0.5 + slippage;
         const entryExec = roundPrice(rawOpen + dirSign * entryCost);
 
-        // Anchor dynamic <=150p SL & 2R/3R/4R targets from nextBar open
-        const tradeSlPips = Math.min(FIXED_TRADE_PIPS.SL, Math.max(20, Math.round(sig.slPips || FIXED_TRADE_PIPS.SL)));
-        const tradeSlDist = tradeSlPips * pipSize;
-        if (Math.abs(entryExec - sig.entryPrice) <= tradeSlDist * 0.4) {
-          const sl = roundPrice(entryExec - dirSign * tradeSlDist);
-          const tp1 = roundPrice(entryExec + dirSign * (sig.tp1Pips || tradeSlPips * 2) * pipSize);
-          const tp2 = roundPrice(entryExec + dirSign * (sig.tp2Pips || tradeSlPips * 3) * pipSize);
-          const tp3 = roundPrice(entryExec + dirSign * (sig.tp3Pips || tradeSlPips * 4) * pipSize);
+        if (Math.abs(entryExec - sig.entryPrice) <= slDist * 0.4) {
+          const sl = roundPrice(entryExec - dirSign * slDist);
+          const tp1 = roundPrice(entryExec + dirSign * tp1Dist);
+          const tp2 = roundPrice(entryExec + dirSign * tp2Dist);
+          const tp3 = roundPrice(entryExec + dirSign * tp3Dist);
           const riskUsd = Math.min(maxRiskUsd, Math.min(initialBalance, balance) * 0.01);
-          const units = riskUsd / tradeSlDist;
+          const units = riskUsd / slDist;
 
           activePos = {
             side: sig.action,
@@ -495,72 +501,32 @@ export function runWalkForwardBacktest(
       }
     }
 
-    // Standalone per-strategy walk-forward using exact fixed 150/300/450/600 pips
+    // Standalone walk-forward for the 3 institutional strategies using configured research preset
     const smc = analyzeSmcStructure(historySlice, timeframe);
     const ob = analyzeObAndFvg(historySlice, timeframe);
-    const kz = analyzeKillzones(historySlice, timeframe);
-    const fib = analyzeFibonacciOte(historySlice, timeframe);
     const swp = analyzeLiquiditySweeps(historySlice, timeframe);
-    const rsi = analyzeRsiDivergence(historySlice, timeframe, closedByTf['1h']);
-    const hm = analyzeLiquidityHeatmap(historySlice, timeframe);
-    const riskSolo = analyzeRiskTargets({
-      symbol,
-      candles: historySlice,
-      timeframe,
-      candidateDirection: smc.output.direction,
-      accountBalanceUsd: initialBalance,
-      maxRiskUsd,
-      riskPerTradePct: 1,
-      maxRiskPct: 2,
-      spread,
-      slippage,
-      pipSize,
-      invalidationHint: null,
-      entryZoneHint: null,
-      opposingClusters: hm.clusters,
-    });
+    const outputs = [smc.output, ob, swp];
 
-    const outputs = [smc.output, ob, kz, fib, swp, riskSolo, rsi, hm.output];
     for (const out of outputs) {
       const tr = stratTracker.get(out.id)!;
       if (tr.pos || !out.confirmed || out.direction === 'NEUTRAL') continue;
-      const plan = analyzeRiskTargets({
-        symbol,
-        candles: historySlice,
-        timeframe,
-        candidateDirection: out.direction,
-        accountBalanceUsd: Math.min(initialBalance, tr.balance),
-        maxRiskUsd,
-        riskPerTradePct: 1,
-        maxRiskPct: 2,
-        spread,
-        slippage,
-        pipSize,
-        invalidationHint:
-          typeof out.metrics.invalidationLevel === 'number' ? out.metrics.invalidationLevel : null,
-        entryZoneHint: null,
-        opposingClusters: hm.clusters,
-      }).zones?.entryPlan;
-
-      if (!plan) continue;
-      const dirSign = plan.direction === 'BUY' ? 1 : -1;
+      const side: 'BUY' | 'SELL' = out.direction === 'BULLISH' ? 'BUY' : 'SELL';
+      const dirSign = side === 'BUY' ? 1 : -1;
       const rawOpen = nextBar.open;
       const entryCost = spread * 0.5 + slippage;
       const entryExec = roundPrice(rawOpen + dirSign * entryCost);
-      const planSlDist = plan.slPips * pipSize;
-      if (Math.abs(entryExec - plan.entry) > planSlDist * 0.4) continue;
-
       const riskUsd = Math.min(maxRiskUsd, Math.min(initialBalance, tr.balance) * 0.01);
-      const units = riskUsd / planSlDist;
+      const units = riskUsd / slDist;
+
       tr.pos = {
-        side: plan.direction,
+        side,
         entryTime: nextBar.time,
         rawEntryPrice: rawOpen,
         entryPrice: entryExec,
-        stopLoss: roundPrice(entryExec - dirSign * planSlDist),
-        tp1: roundPrice(entryExec + dirSign * plan.tp1Pips * pipSize),
-        tp2: roundPrice(entryExec + dirSign * plan.tp2Pips * pipSize),
-        tp3: roundPrice(entryExec + dirSign * plan.tp3Pips * pipSize),
+        stopLoss: roundPrice(entryExec - dirSign * slDist),
+        tp1: roundPrice(entryExec + dirSign * tp1Dist),
+        tp2: roundPrice(entryExec + dirSign * tp2Dist),
+        tp3: roundPrice(entryExec + dirSign * tp3Dist),
         units,
         remainingUnits: units,
         riskUsd,
@@ -626,10 +592,10 @@ export function runWalkForwardBacktest(
     lookaheadFree: true,
     closedCandleOnly: true,
     pipSize,
-    slPips: FIXED_TRADE_PIPS.SL,
-    tp1Pips: FIXED_TRADE_PIPS.TP1,
-    tp2Pips: FIXED_TRADE_PIPS.TP2,
-    tp3Pips: FIXED_TRADE_PIPS.TP3,
+    slPips,
+    tp1Pips,
+    tp2Pips,
+    tp3Pips,
     assumedSpread: spread,
     assumedSlippage: slippage,
     totalFrictionUsd: roundUsd(totalFrictionUsd),

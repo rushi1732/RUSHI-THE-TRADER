@@ -21,6 +21,10 @@ export interface RiskConfigPayload {
   maxDrawdownPct?: number;
   tp1ClosePct?: number;
   tp2ClosePct?: number;
+  slPips?: number;
+  tp1Pips?: number;
+  tp2Pips?: number;
+  tp3Pips?: number;
 }
 
 export interface RiskConfigResponse {
@@ -71,11 +75,15 @@ export async function setSignalTimeframe(
   return res.json();
 }
 
-export async function runBacktest(symbol: AssetSymbol, timeframe: Timeframe): Promise<BacktestReport> {
+export async function runBacktest(
+  symbol: AssetSymbol,
+  timeframe: Timeframe,
+  preset?: { slPips?: number; tp1Pips?: number; tp2Pips?: number; tp3Pips?: number }
+): Promise<BacktestReport> {
   const res = await fetch('/api/backtest/run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol, timeframe }),
+    body: JSON.stringify({ symbol, timeframe, ...preset }),
   });
   if (!res.ok) throw new Error(`Backtest HTTP ${res.status}`);
   return res.json();

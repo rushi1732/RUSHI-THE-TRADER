@@ -25,10 +25,10 @@ export function TradeHistoryTable({ trades }: TradeHistoryTableProps) {
             <tr className="border-b border-[#1c283d] bg-[#080d17] text-[10px] uppercase tracking-wider text-slate-400">
               <th className="px-4 py-2.5 font-semibold">Trade ID</th>
               <th className="px-3 py-2.5 font-semibold">Asset / Side</th>
-              <th className="px-3 py-2.5 font-semibold text-right">Entry</th>
-              <th className="px-3 py-2.5 font-semibold text-right">SL / TP3</th>
-              <th className="px-3 py-2.5 font-semibold text-right">Exit</th>
-              <th className="px-3 py-2.5 font-semibold">Milestones</th>
+              <th className="px-3 py-2.5 font-semibold text-right">Hypothetical Entry</th>
+              <th className="px-3 py-2.5 font-semibold text-right">Hypothetical SL / TP3</th>
+              <th className="px-3 py-2.5 font-semibold text-right">Hypothetical Exit</th>
+              <th className="px-3 py-2.5 font-semibold">SL / TP Outcome</th>
               <th className="px-3 py-2.5 font-semibold text-right">P&amp;L / R</th>
               <th className="px-3 py-2.5 font-semibold">Session</th>
               <th className="px-4 py-2.5 font-semibold">Closed At</th>
@@ -47,6 +47,9 @@ export function TradeHistoryTable({ trades }: TradeHistoryTableProps) {
                   >
                     {t.side}
                   </span>
+                  <span className="ml-1 font-mono-num text-[10px] text-slate-500">
+                    {t.timeframe.toUpperCase()}
+                  </span>
                 </td>
                 <td className="font-mono-num px-3 py-2.5 text-right text-slate-200">
                   {formatPrice(t.entryPrice, t.symbol)}
@@ -55,6 +58,9 @@ export function TradeHistoryTable({ trades }: TradeHistoryTableProps) {
                   <span className="text-rose-400">{formatPrice(t.stopLoss, t.symbol)}</span>
                   <span className="text-slate-500"> / </span>
                   <span className="text-emerald-400">{formatPrice(t.tp3, t.symbol)}</span>
+                  <span className="block text-[9px] text-slate-500">
+                    -{t.slPips}p / +{t.tp3Pips}p
+                  </span>
                 </td>
                 <td className="font-mono-num px-3 py-2.5 text-right text-slate-200">
                   {formatPrice(t.exitPrice, t.symbol)}
