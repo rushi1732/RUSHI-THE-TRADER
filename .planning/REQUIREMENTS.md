@@ -48,7 +48,6 @@
 | STRAT3-01, MTF7-01, PAPER5M-01, PRESET-01, UI3-01 | Phase 8 | Complete |
 | RSI3-01, RSI3-02, RSI3-03 | Phase 9 | Complete |
 | CONF2-01, CONF2-02, CONF2-03 | Phase 10 | Complete |
-| DYN-01, DYN-02, DYN-03, DYN-04 | Phase 11 | Complete |
 
 ### Phase 6: Fixed SL & Multi-Target Engine Requirements
 - [x] **PIP-01**: Hard 150-pip maximum SL ceiling (`<= 150p` / `1R`, never exceeding 150p) with `2R / 3R / 4R` multi-targets (up to `300 / 450 / 600` pips) across signal engine, paper trades, and backtester.
@@ -82,12 +81,6 @@
 - [x] **CONF2-02**: Detect conflicting bullish/bearish evidence inside `smcStructure.ts`, `obFvg.ts`, and `rsiDivergence.ts`, marking unresolved states `MIXED` (`confirmed: false`, `confirmedDirection: NONE`), while never treating historical swings/zones as current trade signals.
 - [x] **CONF2-03**: Enforce strict 3/3 confirmation gates (`WAITING` if any required strategy unconfirmed, `CONFLICT` if HTF and 5M or strategies oppose), generate `whyNoTrade` report in `signalValidator.ts`, and render `<WhyNoTradePanel />` (`WHY NO TRADE?`).
 
-### Phase 11: Dynamic Strategy Selection System Requirements
-- [x] **DYN-01**: Independent ON/OFF switches in `DynamicStrategyControl.tsx` for `SMC Market Structure` (`36`), `Order Blocks & FVG` (`34`), and `RSI(14) DIVERGENCE` (`30`), preventing disabling all 3 (`>= 1` required in UI, API HTTP 400, and DB), plus `Save Configuration` and `Reset to All Three`.
-- [x] **DYN-02**: Dynamic scoring (`36`, `34`, `30`, `70`, `66`, `64`, `100` availableScore; earnedScore; confirmationPct) and strict exclusion of disabled strategies across `mtfAnalyzer.ts`, `confluenceEngine.ts`, `signalValidator.ts`, `StrategyGrid.tsx`, and `WhyNoTradePanel.tsx` with lower-coverage disclosure for 1/3 and 2/3 configurations.
-- [x] **DYN-03**: Persistent SQLite (`strategy_configs`) + `MemoryStore` configuration per symbol (`XAUUSD`, `BTCUSD` independently) restored on page reload and backend restart via `GET/POST /api/config/strategies` and `strategyConfig:updated` WebSocket event.
-- [x] **DYN-04**: Combination-scoped walk-forward backtester (`strategyConfigKey`, `strategyConfigLabel`, standalone rows filtered strictly to enabled modules) and isolated `Backtest History by Strategy Combination` display verified across all 7 combinations (`11/11` tests + live Playwright audit).
-
 ---
 *Requirements defined: 2026-12-03*
-*Last updated: 2026-12-28 after Phase 11 verification*
+*Last updated: 2026-12-28 after Phase 10 verification*

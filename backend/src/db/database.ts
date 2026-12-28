@@ -1,19 +1,15 @@
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
-import {
-  DEFAULT_ENABLED_STRATEGIES,
-  SUPPORTED_ASSETS,
-  getStrategyComboKey,
-  type AssetSymbol,
-  type BacktestReport,
-  type Candle,
-  type EnabledStrategiesConfig,
-  type NotificationItem,
-  type PaperTrade,
-  type SystemLogItem,
-  type Timeframe,
-  type TradeMilestoneEvent,
+import type {
+  AssetSymbol,
+  BacktestReport,
+  Candle,
+  NotificationItem,
+  PaperTrade,
+  SystemLogItem,
+  Timeframe,
+  TradeMilestoneEvent,
 } from '../../../shared/types.js';
 
 interface SqliteStatementLike {
@@ -50,11 +46,7 @@ class MemoryStore {
   notifications = new Map<string, NotificationItem>();
   logs: SystemLogItem[] = [];
   nextLogId = 1;
-  backtests: BacktestReport[] = [];
-  strategyConfigs: Record<AssetSymbol, EnabledStrategiesConfig> = {
-    XAUUSD: { ...DEFAULT_ENABLED_STRATEGIES },
-    BTCUSD: { ...DEFAULT_ENABLED_STRATEGIES },
-  };
+  backtests = new Map<AssetSymbol, BacktestReport>();
 
   constructor(initialBalanceUsd: number) {
     this.account = { initialBalanceUsd, balanceUsd: initialBalanceUsd, updatedAt: Date.now() };
@@ -162,24 +154,7 @@ export class TerminalDatabase {
         created_at INTEGER NOT NULL,
         json_payload TEXT NOT NULL
       );
-
-      CREATE TABLE IF NOT EXISTS strategy_configs (
-        symbol TEXT PRIMARY KEY CHECK (symbol IN ('XAUUSD', 'BTCUSD')),
-        smc_structure INTEGER NOT NULL DEFAULT 1,
-        ob_fvg INTEGER NOT NULL DEFAULT 1,
-        rsi_divergence INTEGER NOT NULL DEFAULT 1,
-        updated_at INTEGER NOT NULL
-      );
     `);
-
-    const nowTs = Date.now();
-    for (const sym of SUPPORTED_ASSETS) {
-      this.db
-        .prepare(
-          'INSERT OR IGNORE INTO strategy_configs (symbol, smc_structure, ob_fvg, rsi_divergence, updated_at) VALUES (?, 1, 1, 1, ?)'
-        )
-        .run(sym, nowTs);
-    }
 
     const row = this.db.prepare('SELECT id FROM account_state WHERE id = 1').get();
     if (!row) {
@@ -531,9 +506,7 @@ export class TerminalDatabase {
 
   saveBacktest(report: BacktestReport): void {
     if (this.mem) {
-      this.mem.backtests = this.mem.backtests.filter((b) => b.id !== report.id);
-      this.mem.backtests.unshift(report);
-      if (this.mem.backtests.length > 60) this.mem.backtests.length = 60;
+      this.mem.backtests.set(report.symbol, report);
       return;
     }
     this.db!
@@ -544,109 +517,11 @@ export class TerminalDatabase {
       .run(report.id, report.symbol, report.timeframe, report.createdAt, JSON.stringify(report));
   }
 
-  getLatestBacktest(symbol: AssetSymbol, strategyConfigKey?: string): BacktestReport | null {
-    if (this.mem) {
-      return (
-        this.mem.backtests.find(
-          (b) => b.symbol === symbol && (!strategyConfigKey || b.strategyConfigKey === strategyConfigKey)
-        ) || null
-      );
-    }
-    const rows = this.db!
-      .prepare('SELECT json_payload FROM backtest_runs WHERE symbol = ? ORDER BY created_at DESC LIMIT 40')
-      .all(symbol) as Array<{ json_payload: string }>;
-    for (const row of rows) {
-      const parsed = JSON.parse(row.json_payload) as BacktestReport;
-      if (!strategyConfigKey || parsed.strategyConfigKey === strategyConfigKey) {
-        return parsed;
-      }
-    }
-    return null;
-  }
-
-  getBacktestHistory(symbol: AssetSymbol, limit = 12): BacktestReport[] {
-    if (this.mem) {
-      const seenCombos = new Set<string>();
-      const out: BacktestReport[] = [];
-      for (const b of this.mem.backtests) {
-        if (b.symbol !== symbol) continue;
-        const key = `${b.timeframe}:${b.strategyConfigKey || getStrategyComboKey(DEFAULT_ENABLED_STRATEGIES)}`;
-        if (seenCombos.has(key)) continue;
-        seenCombos.add(key);
-        out.push(b);
-        if (out.length >= limit) break;
-      }
-      return out;
-    }
-    const rows = this.db!
-      .prepare('SELECT json_payload FROM backtest_runs WHERE symbol = ? ORDER BY created_at DESC LIMIT 50')
-      .all(symbol) as Array<{ json_payload: string }>;
-    const seenCombos = new Set<string>();
-    const out: BacktestReport[] = [];
-    for (const r of rows) {
-      const b = JSON.parse(r.json_payload) as BacktestReport;
-      const key = `${b.timeframe}:${b.strategyConfigKey || getStrategyComboKey(DEFAULT_ENABLED_STRATEGIES)}`;
-      if (seenCombos.has(key)) continue;
-      seenCombos.add(key);
-      out.push(b);
-      if (out.length >= limit) break;
-    }
-    return out;
-  }
-
-  getStrategyConfig(symbol: AssetSymbol): EnabledStrategiesConfig {
-    if (this.mem) {
-      return { ...this.mem.strategyConfigs[symbol] };
-    }
+  getLatestBacktest(symbol: AssetSymbol): BacktestReport | null {
+    if (this.mem) return this.mem.backtests.get(symbol) || null;
     const row = this.db!
-      .prepare(
-        'SELECT smc_structure, ob_fvg, rsi_divergence FROM strategy_configs WHERE symbol = ?'
-      )
-      .get(symbol) as
-      | { smc_structure: number; ob_fvg: number; rsi_divergence: number }
-      | undefined;
-    if (!row) return { ...DEFAULT_ENABLED_STRATEGIES };
-    const cfg: EnabledStrategiesConfig = {
-      smc_structure: row.smc_structure === 1,
-      ob_fvg: row.ob_fvg === 1,
-      rsi_divergence: row.rsi_divergence === 1,
-    };
-    if (!cfg.smc_structure && !cfg.ob_fvg && !cfg.rsi_divergence) {
-      return { ...DEFAULT_ENABLED_STRATEGIES };
-    }
-    return cfg;
-  }
-
-  saveStrategyConfig(symbol: AssetSymbol, cfg: EnabledStrategiesConfig): EnabledStrategiesConfig {
-    if (!cfg.smc_structure && !cfg.ob_fvg && !cfg.rsi_divergence) {
-      throw new Error('At least one strategy must remain enabled.');
-    }
-    const normalized: EnabledStrategiesConfig = {
-      smc_structure: Boolean(cfg.smc_structure),
-      ob_fvg: Boolean(cfg.ob_fvg),
-      rsi_divergence: Boolean(cfg.rsi_divergence),
-    };
-    if (this.mem) {
-      this.mem.strategyConfigs[symbol] = normalized;
-      return { ...normalized };
-    }
-    this.db!
-      .prepare(
-        `INSERT INTO strategy_configs (symbol, smc_structure, ob_fvg, rsi_divergence, updated_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(symbol) DO UPDATE SET
-           smc_structure = excluded.smc_structure,
-           ob_fvg = excluded.ob_fvg,
-           rsi_divergence = excluded.rsi_divergence,
-           updated_at = excluded.updated_at`
-      )
-      .run(
-        symbol,
-        normalized.smc_structure ? 1 : 0,
-        normalized.ob_fvg ? 1 : 0,
-        normalized.rsi_divergence ? 1 : 0,
-        Date.now()
-      );
-    return normalized;
+      .prepare('SELECT json_payload FROM backtest_runs WHERE symbol = ? ORDER BY created_at DESC LIMIT 1')
+      .get(symbol) as { json_payload: string } | undefined;
+    return row ? (JSON.parse(row.json_payload) as BacktestReport) : null;
   }
 }

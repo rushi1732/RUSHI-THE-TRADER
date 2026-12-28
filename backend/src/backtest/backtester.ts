@@ -1,18 +1,11 @@
 import crypto from 'node:crypto';
 import {
-  DEFAULT_ENABLED_STRATEGIES,
   FIXED_TRADE_PIPS,
-  STRATEGY_DISPLAY_NAMES,
   TIMEFRAME_MS,
-  getEnabledStrategyIds,
-  getStrategyComboKey,
-  getStrategyComboLabel,
-  validateEnabledStrategiesInput,
   type AssetSymbol,
   type BacktestReport,
   type BacktestStrategyMetrics,
   type Candle,
-  type EnabledStrategiesConfig,
   type ProviderStatus,
   type ResearchPresetConfig,
   type StrategyId,
@@ -122,19 +115,18 @@ export interface BacktestOptions {
   tp1Pips?: number;
   tp2Pips?: number;
   tp3Pips?: number;
-  enabledStrategies?: EnabledStrategiesConfig;
   /** Optional complete multi-timeframe dataset; strictly sliced causally by close timestamp <= barCloseTime */
   candlesByTf?: Partial<Record<Timeframe, Candle[]>>;
 }
 
 /**
- * Walk-Forward Multi-Strategy Historical Backtester
+ * Walk-Forward Three-Strategy Historical Backtester
  * Default configurable research preset: 150 SL / 200 TP1 / 300 TP2 / 500 TP3 pips.
  * STRICT INVARIANTS:
  * - Zero look-ahead bias: at bar index `i`, strategies ONLY receive closed candles up to `barCloseTime`
  * - Entry executes on NEXT bar open (`i + 1`) +/- spread & slippage
  * - Conservative SL-first execution inside ambiguous bars
- * - Evaluates strictly the enabled institutional strategies configured in options
+ * - Evaluates strictly the 3 institutional strategies (SMC, OB/FVG, RSI(14) Divergence)
  */
 export function runWalkForwardBacktest(
   symbol: AssetSymbol,
@@ -146,15 +138,6 @@ export function runWalkForwardBacktest(
     typeof optionsOrBalance === 'number'
       ? { initialBalance: optionsOrBalance }
       : optionsOrBalance;
-
-  const validatedCfg = opts.enabledStrategies
-    ? validateEnabledStrategiesInput(opts.enabledStrategies)
-    : null;
-  const enabledStrategies: EnabledStrategiesConfig =
-    validatedCfg && validatedCfg.ok ? validatedCfg.config : { ...DEFAULT_ENABLED_STRATEGIES };
-  const strategyConfigKey = getStrategyComboKey(enabledStrategies);
-  const strategyConfigLabel = getStrategyComboLabel(enabledStrategies);
-  const enabledIds = getEnabledStrategyIds(enabledStrategies);
 
   const initialBalance = opts.initialBalance ?? config.paperInitialBalanceUsd;
   const pipSpec = getInstrumentPipSpec(symbol, '', opts.pipSize);
@@ -176,7 +159,7 @@ export function runWalkForwardBacktest(
   const { spread, slippage } = defaultAssumptions(symbol);
   const warmup = 45;
   const createdAt = Date.now();
-  const id = `BT-${symbol}-${timeframe}-${strategyConfigKey}-${createdAt.toString(36).toUpperCase()}-${crypto
+  const id = `BT-${symbol}-${timeframe}-${createdAt.toString(36).toUpperCase()}-${crypto
     .randomBytes(2)
     .toString('hex')
     .toUpperCase()}`;
@@ -187,9 +170,6 @@ export function runWalkForwardBacktest(
       mode: 'HISTORICAL_BACKTEST_SIMULATED',
       symbol,
       timeframe,
-      enabledStrategies,
-      strategyConfigKey,
-      strategyConfigLabel,
       lookaheadFree: true,
       closedCandleOnly: true,
       pipSize,
@@ -290,11 +270,12 @@ export function runWalkForwardBacktest(
 
   const closedResults: BacktestReport['sampleTrades'] = [];
 
-  // Strictly the enabled institutional strategies selected for this run
-  const strategySpecs: Array<{ id: StrategyId; name: string }> = enabledIds.map((stratId) => ({
-    id: stratId,
-    name: STRATEGY_DISPLAY_NAMES[stratId],
-  }));
+  // Strictly the 3 retained institutional strategies
+  const strategySpecs: Array<{ id: StrategyId; name: string }> = [
+    { id: 'smc_structure', name: 'SMC Market Structure' },
+    { id: 'ob_fvg', name: 'Order Blocks & FVG' },
+    { id: 'rsi_divergence', name: 'RSI(14) DIVERGENCE' },
+  ];
 
   const stratTracker = new Map<
     StrategyId,
@@ -470,7 +451,6 @@ export function runWalkForwardBacktest(
         spread,
         slippage,
         researchPreset,
-        enabledStrategies,
         lastEmittedSignalBarTime: lastSignalBar,
         mtfCellCache,
       });
@@ -521,15 +501,15 @@ export function runWalkForwardBacktest(
       }
     }
 
-    // Standalone walk-forward ONLY for enabled strategies using configured research preset
-    const outputs = [];
-    if (enabledStrategies.smc_structure) outputs.push(analyzeSmcStructure(historySlice, timeframe).output);
-    if (enabledStrategies.ob_fvg) outputs.push(analyzeObAndFvg(historySlice, timeframe));
-    if (enabledStrategies.rsi_divergence) outputs.push(analyzeRsiDivergence(historySlice, timeframe));
+    // Standalone walk-forward for the 3 institutional strategies using configured research preset
+    const smc = analyzeSmcStructure(historySlice, timeframe);
+    const ob = analyzeObAndFvg(historySlice, timeframe);
+    const rsi = analyzeRsiDivergence(historySlice, timeframe);
+    const outputs = [smc.output, ob, rsi];
 
     for (const out of outputs) {
-      const tr = stratTracker.get(out.id);
-      if (!tr || tr.pos || !out.confirmed || (out.direction !== 'BULLISH' && out.direction !== 'BEARISH')) continue;
+      const tr = stratTracker.get(out.id)!;
+      if (tr.pos || !out.confirmed || out.direction === 'NEUTRAL') continue;
       const side: 'BUY' | 'SELL' = out.direction === 'BULLISH' ? 'BUY' : 'SELL';
       const dirSign = side === 'BUY' ? 1 : -1;
       const rawOpen = nextBar.open;
@@ -609,9 +589,6 @@ export function runWalkForwardBacktest(
     mode: 'HISTORICAL_BACKTEST_SIMULATED',
     symbol,
     timeframe,
-    enabledStrategies,
-    strategyConfigKey,
-    strategyConfigLabel,
     lookaheadFree: true,
     closedCandleOnly: true,
     pipSize,

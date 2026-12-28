@@ -48,29 +48,21 @@ export function ConfluencePanel({ signal }: ConfluencePanelProps) {
             {signal.signalStatus}
           </span>
           <span className="font-mono-num text-sm font-bold text-white">
-            {signal.earnedScore} / {signal.availableScore} ({signal.confirmationPct}%)
+            {signal.confluenceScore} / 100
           </span>
         </div>
       </div>
 
       <div className="space-y-3 p-4">
-        {/* Progress bar + Dynamic Scoring Strip */}
+        {/* Progress bar */}
         <div>
           <div className="h-2 w-full bg-[#131d31]">
             <div
               className={`h-full transition-all duration-300 ${barColor}`}
-              style={{ width: `${Math.max(2, signal.confirmationPct)}%` }}
+              style={{ width: `${Math.max(2, signal.confluenceScore)}%` }}
             />
           </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono-num">
-            <span className="text-[#e9c273]">
-              Active Strategies: {signal.activeStrategyCount}/3 ({signal.enabledStrategyNames.join(', ')})
-            </span>
-            <span className="text-slate-300">
-              Earned {signal.earnedScore} / Available {signal.availableScore} pts
-            </span>
-          </div>
-          <p className="mt-1.5 flex items-start gap-1.5 text-[11px] leading-snug text-slate-400">
+          <p className="mt-2 flex items-start gap-1.5 text-[11px] leading-snug text-slate-400">
             <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#d4a84f]" />
             <span>{signal.scoreDisclaimer}</span>
           </p>

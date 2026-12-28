@@ -4,7 +4,6 @@ import type {
   BacktestReport,
   Candle,
   ConfluenceSignal,
-  EnabledStrategiesConfig,
   LiveQuote,
   NotificationItem,
   PaperAnalytics,
@@ -17,7 +16,6 @@ import type {
 import { ActiveTradePanel } from './components/ActiveTradePanel';
 import { CandlestickChartPanel } from './components/CandlestickChartPanel';
 import { ConfluencePanel } from './components/ConfluencePanel';
-import { DynamicStrategyControl } from './components/DynamicStrategyControl';
 import { HeaderBar } from './components/HeaderBar';
 import { MarketOverview } from './components/MarketOverview';
 import { MultiTimeframeTable } from './components/MultiTimeframeTable';
@@ -34,13 +32,10 @@ import {
   fetchCandles,
   fetchLogs,
   resetPaperAccount,
-  resetStrategyConfig,
   runBacktest,
   setSignalTimeframe,
   updateRiskConfig,
-  updateStrategyConfig,
   type RiskConfigPayload,
-  type StrategyConfigResponse,
 } from './services/apiClient';
 import { TerminalWsClient } from './services/wsClient';
 
@@ -222,48 +217,14 @@ export function App() {
         }
         if (event === 'backtest:completed') {
           const report = data as BacktestReport;
-          setState((prev) => {
-            if (!prev) return prev;
-            const existingHist = prev.backtestHistory?.[report.symbol] ?? [];
-            const nextHist = [
-              report,
-              ...existingHist.filter(
-                (item) =>
-                  item.id !== report.id &&
-                  (item.strategyConfigKey !== report.strategyConfigKey || item.timeframe !== report.timeframe)
-              ),
-            ].slice(0, 12);
-            return {
-              ...prev,
-              latestBacktests: { ...prev.latestBacktests, [report.symbol]: report },
-              backtestHistory: {
-                ...(prev.backtestHistory ?? {}),
-                [report.symbol]: nextHist,
-              },
-            };
-          });
-          return;
-        }
-        if (event === 'strategyConfig:updated') {
-          const payload = data as {
-            symbol: AssetSymbol;
-            enabledStrategies: EnabledStrategiesConfig;
-            signal: ConfluenceSignal;
-          };
-          setState((prev) => {
-            if (!prev) return prev;
-            return {
-              ...prev,
-              assets: {
-                ...prev.assets,
-                [payload.symbol]: {
-                  ...prev.assets[payload.symbol],
-                  enabledStrategies: payload.enabledStrategies,
-                  signal: payload.signal,
-                },
-              },
-            };
-          });
+          setState((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  latestBacktests: { ...prev.latestBacktests, [report.symbol]: report },
+                }
+              : prev
+          );
         }
       },
       setWsConnected
@@ -361,63 +322,14 @@ export function App() {
     preset?: BacktestPresetOverride
   ) => {
     const report = await runBacktest(symbol, tf, preset);
-    setState((prev) => {
-      if (!prev) return prev;
-      const existingHist = prev.backtestHistory?.[symbol] ?? [];
-      const nextHist = [
-        report,
-        ...existingHist.filter(
-          (item) =>
-            item.id !== report.id &&
-            (item.strategyConfigKey !== report.strategyConfigKey || item.timeframe !== report.timeframe)
-        ),
-      ].slice(0, 12);
-      return {
-        ...prev,
-        latestBacktests: { ...prev.latestBacktests, [symbol]: report },
-        backtestHistory: {
-          ...(prev.backtestHistory ?? {}),
-          [symbol]: nextHist,
-        },
-      };
-    });
-  };
-
-  const applyStrategyConfigResponse = (res: StrategyConfigResponse) => {
-    setState((prev) => {
-      if (!prev) return prev;
-      return {
-        ...prev,
-        assets: {
-          ...prev.assets,
-          [res.symbol]: {
-            ...prev.assets[res.symbol],
-            enabledStrategies: res.enabledStrategies,
-            signal: res.signal,
-          },
-        },
-        latestBacktests: res.latestBacktest
-          ? { ...prev.latestBacktests, [res.symbol]: res.latestBacktest }
-          : prev.latestBacktests,
-        backtestHistory: {
-          ...(prev.backtestHistory ?? {}),
-          [res.symbol]: res.backtestHistory,
-        },
-      };
-    });
-  };
-
-  const handleSaveStrategyConfig = async (
-    symbol: AssetSymbol,
-    enabledStrategies: EnabledStrategiesConfig
-  ) => {
-    const res = await updateStrategyConfig(symbol, enabledStrategies);
-    applyStrategyConfigResponse(res);
-  };
-
-  const handleResetStrategyConfig = async (symbol: AssetSymbol) => {
-    const res = await resetStrategyConfig(symbol);
-    applyStrategyConfigResponse(res);
+    setState((prev) =>
+      prev
+        ? {
+            ...prev,
+            latestBacktests: { ...prev.latestBacktests, [symbol]: report },
+          }
+        : prev
+    );
   };
 
   const handleResetPaper = async () => {
@@ -561,15 +473,6 @@ export function App() {
           </div>
         </div>
 
-        {/* Dynamic Strategy Selection Control */}
-        <DynamicStrategyControl
-          symbol={selectedAsset}
-          savedConfig={activeSnap.enabledStrategies}
-          signal={activeSnap.signal}
-          onSaveConfig={handleSaveStrategyConfig}
-          onResetConfig={handleResetStrategyConfig}
-        />
-
         {/* Dedicated WHY NO TRADE? Consolidated Decision Diagnostics */}
         <WhyNoTradePanel signal={activeSnap.signal} activeTrade={activeSnap.activeTrade} />
 
@@ -585,8 +488,6 @@ export function App() {
           analytics={state.analytics}
           selectedAsset={selectedAsset}
           latestBacktests={state.latestBacktests}
-          backtestHistory={state.backtestHistory}
-          enabledStrategies={activeSnap.enabledStrategies}
           riskProtection={state.analytics.riskProtection}
           pipSpecs={{
             XAUUSD: state.assets.XAUUSD.providerStatus.pipSpec,

@@ -122,64 +122,6 @@ export const ACTIVE_STRATEGY_IDS: readonly StrategyId[] = [
   'rsi_divergence',
 ] as const;
 
-export const STRATEGY_WEIGHTS: Record<StrategyId, number> = {
-  smc_structure: 36,
-  ob_fvg: 34,
-  rsi_divergence: 30,
-};
-
-export const STRATEGY_DISPLAY_NAMES: Record<StrategyId, string> = {
-  smc_structure: 'SMC Market Structure',
-  ob_fvg: 'Order Blocks & FVG',
-  rsi_divergence: 'RSI(14) DIVERGENCE',
-};
-
-export type EnabledStrategiesConfig = Record<StrategyId, boolean>;
-
-export const DEFAULT_ENABLED_STRATEGIES: EnabledStrategiesConfig = {
-  smc_structure: true,
-  ob_fvg: true,
-  rsi_divergence: true,
-};
-
-export function validateEnabledStrategiesInput(
-  raw: unknown
-): { ok: true; config: EnabledStrategiesConfig } | { ok: false; error: string } {
-  if (!raw || typeof raw !== 'object') {
-    return { ok: false, error: 'enabledStrategies payload must be an object.' };
-  }
-  const obj = raw as Record<string, unknown>;
-  const cfg: EnabledStrategiesConfig = {
-    smc_structure: typeof obj.smc_structure === 'boolean' ? obj.smc_structure : DEFAULT_ENABLED_STRATEGIES.smc_structure,
-    ob_fvg: typeof obj.ob_fvg === 'boolean' ? obj.ob_fvg : DEFAULT_ENABLED_STRATEGIES.ob_fvg,
-    rsi_divergence: typeof obj.rsi_divergence === 'boolean' ? obj.rsi_divergence : DEFAULT_ENABLED_STRATEGIES.rsi_divergence,
-  };
-  if (!cfg.smc_structure && !cfg.ob_fvg && !cfg.rsi_divergence) {
-    return { ok: false, error: 'At least one strategy must remain enabled.' };
-  }
-  return { ok: true, config: cfg };
-}
-
-export function getEnabledStrategyIds(cfg: EnabledStrategiesConfig): StrategyId[] {
-  return ACTIVE_STRATEGY_IDS.filter((id) => cfg[id]);
-}
-
-export function getAvailableStrategyWeight(cfg: EnabledStrategiesConfig): number {
-  return getEnabledStrategyIds(cfg).reduce((sum, id) => sum + STRATEGY_WEIGHTS[id], 0);
-}
-
-export function getStrategyComboKey(cfg: EnabledStrategiesConfig): string {
-  const ids = getEnabledStrategyIds(cfg);
-  return ids.length > 0 ? ids.join('+') : 'none';
-}
-
-export function getStrategyComboLabel(cfg: EnabledStrategiesConfig): string {
-  const ids = getEnabledStrategyIds(cfg);
-  if (ids.length === 0) return 'None';
-  const avail = getAvailableStrategyWeight(cfg);
-  return `${ids.map((id) => STRATEGY_DISPLAY_NAMES[id]).join(' + ')} (${avail} pts)`;
-}
-
 export interface OrderBlockZone {
   type: 'BULLISH_OB' | 'BEARISH_OB';
   low: number;
@@ -231,7 +173,6 @@ export interface HypotheticalEntryPlan {
 export interface StrategyOutput {
   id: StrategyId;
   name: string;
-  enabled: boolean;
   direction: Direction;
   finalDirection: Direction;
   confirmed: boolean;
@@ -325,13 +266,7 @@ export interface ConfluenceSignal {
   whyNoTrade: WhyNoTradeReport;
   strategyConfirmationSummary: string;
   alternativeConfirmationEvidence: string | null;
-  enabledStrategies: EnabledStrategiesConfig;
-  activeStrategyCount: number;
-  availableScore: number;
-  earnedScore: number;
-  confirmationPct: number;
-  enabledStrategyNames: string[];
-  confluenceScore: number; // 0-100 alignment percentage across enabled strategies ONLY (NOT win probability)
+  confluenceScore: number; // 0-100 alignment intensity, strictly NOT win probability
   scoreDisclaimer: string;
   direction: Direction;
   timeframe: Timeframe; // Always '5m' for final educational paper setup
@@ -526,9 +461,6 @@ export interface BacktestReport {
   mode: 'HISTORICAL_BACKTEST_SIMULATED';
   symbol: AssetSymbol;
   timeframe: Timeframe;
-  enabledStrategies: EnabledStrategiesConfig;
-  strategyConfigKey: string;
-  strategyConfigLabel: string;
   lookaheadFree: true;
   closedCandleOnly: true;
   pipSize: number;
@@ -585,7 +517,6 @@ export interface AssetSnapshot {
   symbol: AssetSymbol;
   quote: LiveQuote | null;
   providerStatus: ProviderStatus;
-  enabledStrategies: EnabledStrategiesConfig;
   signal: ConfluenceSignal;
   activeTrade: PaperTrade | null;
   tradeState: TradeState;
@@ -598,5 +529,4 @@ export interface TerminalBootstrapState {
   notifications: NotificationItem[];
   logs: SystemLogItem[];
   latestBacktests: Partial<Record<AssetSymbol, BacktestReport>>;
-  backtestHistory?: Partial<Record<AssetSymbol, BacktestReport[]>>;
 }

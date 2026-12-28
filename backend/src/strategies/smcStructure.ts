@@ -42,7 +42,6 @@ export function analyzeSmcStructure(
       output: {
         id: 'smc_structure',
         name: 'SMC Market Structure',
-        enabled: true,
         direction: 'NEUTRAL',
         finalDirection: 'NEUTRAL',
         confirmed: false,
@@ -88,7 +87,6 @@ export function analyzeSmcStructure(
       output: {
         id: 'smc_structure',
         name: 'SMC Market Structure',
-        enabled: true,
         direction: 'NEUTRAL',
         finalDirection: 'NEUTRAL',
         confirmed: false,
@@ -399,7 +397,6 @@ export function analyzeSmcStructure(
     output: {
       id: 'smc_structure',
       name: 'SMC Market Structure',
-      enabled: true,
       direction,
       finalDirection: direction,
       confirmed,

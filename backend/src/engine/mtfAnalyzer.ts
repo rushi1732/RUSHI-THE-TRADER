@@ -1,13 +1,10 @@
 import {
-  DEFAULT_ENABLED_STRATEGIES,
   SUPPORTED_TIMEFRAMES,
   TIMEFRAME_MS,
-  getStrategyComboKey,
   type AssetSymbol,
   type Candle,
   type DataQualityStatus,
   type Direction,
-  type EnabledStrategiesConfig,
   type StrategyId,
   type Timeframe,
   type TimeframeLayerRole,
@@ -135,8 +132,7 @@ function analyzeTimeframeCell(
   symbol: AssetSymbol,
   rawCandles: Candle[],
   tf: Timeframe,
-  referenceNowMs: number | null,
-  enabledStrategies: EnabledStrategiesConfig
+  referenceNowMs: number | null
 ): TimeframeMatrixCell {
   const hasTrailingIncomplete =
     rawCandles.length > 0 && !rawCandles[rawCandles.length - 1].isClosed;
@@ -151,10 +147,10 @@ function analyzeTimeframeCell(
       role: TF_ROLES[tf],
       direction: 'NEUTRAL',
       marketDirection: 'NEUTRAL',
-      bosChoch: enabledStrategies.smc_structure ? 'NONE' : 'DISABLED',
-      orderBlockStatus: enabledStrategies.ob_fvg ? 'NONE' : 'DISABLED',
-      fvgStatus: enabledStrategies.ob_fvg ? 'NONE' : 'DISABLED',
-      rsiDivergenceStatus: enabledStrategies.rsi_divergence ? 'NONE' : 'DISABLED',
+      bosChoch: 'NONE',
+      orderBlockStatus: 'NONE',
+      fvgStatus: 'NONE',
+      rsiDivergenceStatus: 'NONE',
       rsiValue: null,
       candleConfirmation: false,
       candleConfirmationLabel:
@@ -169,50 +165,24 @@ function analyzeTimeframeCell(
       lastClosedBarTime: lastClosed ? lastClosed.time : null,
       missingGaps,
       strategiesSummary: {
-        ...(enabledStrategies.smc_structure
-          ? { smc_structure: { direction: 'NEUTRAL' as Direction, confirmed: false } }
-          : {}),
-        ...(enabledStrategies.ob_fvg
-          ? { ob_fvg: { direction: 'NEUTRAL' as Direction, confirmed: false } }
-          : {}),
-        ...(enabledStrategies.rsi_divergence
-          ? { rsi_divergence: { direction: 'NEUTRAL' as Direction, confirmed: false } }
-          : {}),
+        smc_structure: { direction: 'NEUTRAL', confirmed: false },
+        ob_fvg: { direction: 'NEUTRAL', confirmed: false },
+        rsi_divergence: { direction: 'NEUTRAL', confirmed: false },
       },
     };
   }
 
-  // Evaluate ONLY the enabled institutional strategy modules
-  const smc = enabledStrategies.smc_structure ? analyzeSmcStructure(candles, tf) : null;
-  const ob = enabledStrategies.ob_fvg ? analyzeObAndFvg(candles, tf) : null;
-  const rsiDiv = enabledStrategies.rsi_divergence ? analyzeRsiDivergence(candles, tf) : null;
+  // Evaluate ONLY the 3 retained institutional strategy modules
+  const smc = analyzeSmcStructure(candles, tf);
+  const ob = analyzeObAndFvg(candles, tf);
+  const rsiDiv = analyzeRsiDivergence(candles, tf);
   const emaContext = computeEmaTrendDirection(candles);
 
-  const pillars: Array<{ id: StrategyId; direction: Direction; confirmed: boolean; weight: number }> = [];
-  if (smc) {
-    pillars.push({
-      id: 'smc_structure',
-      direction: smc.output.direction,
-      confirmed: smc.output.confirmed,
-      weight: 3.6,
-    });
-  }
-  if (ob) {
-    pillars.push({
-      id: 'ob_fvg',
-      direction: ob.direction,
-      confirmed: ob.confirmed,
-      weight: 3.0,
-    });
-  }
-  if (rsiDiv) {
-    pillars.push({
-      id: 'rsi_divergence',
-      direction: rsiDiv.direction,
-      confirmed: rsiDiv.confirmed,
-      weight: 2.8,
-    });
-  }
+  const pillars: Array<{ id: StrategyId; direction: Direction; confirmed: boolean; weight: number }> = [
+    { id: 'smc_structure', direction: smc.output.direction, confirmed: smc.output.confirmed, weight: 3.6 },
+    { id: 'ob_fvg', direction: ob.direction, confirmed: ob.confirmed, weight: 3.0 },
+    { id: 'rsi_divergence', direction: rsiDiv.direction, confirmed: rsiDiv.confirmed, weight: 2.8 },
+  ];
 
   let bullScore = emaContext === 'BULLISH' ? 1.8 : 0;
   let bearScore = emaContext === 'BEARISH' ? 1.8 : 0;
@@ -236,11 +206,6 @@ function analyzeTimeframeCell(
     }
   }
 
-  const anyMixed =
-    (smc?.output.direction === 'MIXED') ||
-    (ob?.direction === 'MIXED') ||
-    (rsiDiv?.direction === 'MIXED');
-
   let direction: Direction = 'NEUTRAL';
   if (bullScore >= 2.6 && bullScore > bearScore + 1.0) {
     direction = 'BULLISH';
@@ -252,17 +217,18 @@ function analyzeTimeframeCell(
     Math.abs(bullScore - bearScore) <= 1.2
   ) {
     direction = 'MIXED';
-  } else if (anyMixed && emaContext === 'NEUTRAL') {
+  } else if (
+    (smc.output.direction === 'MIXED' || ob.direction === 'MIXED' || rsiDiv.direction === 'MIXED') &&
+    emaContext === 'NEUTRAL'
+  ) {
     direction = 'MIXED';
-  } else if (emaContext !== 'NEUTRAL' && (!smc || smc.output.direction === emaContext)) {
+  } else if (emaContext !== 'NEUTRAL' && smc.output.direction === emaContext) {
     direction = emaContext;
   }
 
   const netSigned = Math.round(((bullScore - bearScore) / maxWeight) * 100);
   const candleConfirmed =
-    lastClosed !== null &&
-    lastClosed.isClosed &&
-    Boolean(smc?.output.confirmed || ob?.confirmed || rsiDiv?.confirmed);
+    lastClosed !== null && lastClosed.isClosed && (smc.output.confirmed || ob.confirmed || rsiDiv.confirmed);
   const candleConfirmationLabel = candleConfirmed
     ? 'CONFIRMED'
     : hasTrailingIncomplete
@@ -274,11 +240,11 @@ function analyzeTimeframeCell(
     role: TF_ROLES[tf],
     direction,
     marketDirection: direction,
-    bosChoch: smc ? smc.bosChochLabel : 'DISABLED',
-    orderBlockStatus: ob ? String(ob.metrics.obStatus || 'NONE') : 'DISABLED',
-    fvgStatus: ob ? String(ob.metrics.fvgStatus || 'NONE') : 'DISABLED',
-    rsiDivergenceStatus: rsiDiv ? String(rsiDiv.metrics.divergenceStatus || 'NONE') : 'DISABLED',
-    rsiValue: rsiDiv && typeof rsiDiv.metrics.rsi14 === 'number' ? rsiDiv.metrics.rsi14 : null,
+    bosChoch: smc.bosChochLabel,
+    orderBlockStatus: String(ob.metrics.obStatus || 'NONE'),
+    fvgStatus: String(ob.metrics.fvgStatus || 'NONE'),
+    rsiDivergenceStatus: String(rsiDiv.metrics.divergenceStatus || 'NONE'),
+    rsiValue: typeof rsiDiv.metrics.rsi14 === 'number' ? rsiDiv.metrics.rsi14 : null,
     candleConfirmation: candleConfirmed,
     candleConfirmationLabel,
     dataQuality,
@@ -286,7 +252,7 @@ function analyzeTimeframeCell(
     bearishCount,
     confirmedCount,
     score: Math.max(-100, Math.min(100, netSigned)),
-    regime: smc ? smc.regime : 'CONSOLIDATION',
+    regime: smc.regime,
     barCount: candles.length,
     lastClosedBarTime: lastClosed ? lastClosed.time : null,
     missingGaps,
@@ -295,7 +261,7 @@ function analyzeTimeframeCell(
 }
 
 /**
- * Multi-Timeframe Analysis Engine across all 7 timeframes using strictly enabled institutional strategies:
+ * Multi-Timeframe Analysis Engine across all 7 timeframes using strictly the 3 institutional strategies:
  * - HTF Context: 1D, 4H, 1H
  * - Intermediate Confirmation: 30M, 15M
  * - Hypothetical Entry Evaluation: 5M
@@ -306,10 +272,8 @@ export function analyzeMultiTimeframe(
   candlesByTf: Record<Timeframe, Candle[]>,
   primaryTf: Timeframe,
   cellCache?: Map<string, TimeframeMatrixCell>,
-  referenceNowMs: number | null = null,
-  enabledStrategies: EnabledStrategiesConfig = DEFAULT_ENABLED_STRATEGIES
+  referenceNowMs: number | null = null
 ): MtfSummary {
-  const comboKey = getStrategyComboKey(enabledStrategies);
   const getCell = (tf: Timeframe): TimeframeMatrixCell => {
     const arr = candlesByTf[tf] || [];
     const lastClosedIdx = (() => {
@@ -320,12 +284,12 @@ export function analyzeMultiTimeframe(
     })();
     const lastClosed = lastClosedIdx >= 0 ? arr[lastClosedIdx] : null;
     if (!cellCache || !lastClosed) {
-      return analyzeTimeframeCell(symbol, arr, tf, referenceNowMs, enabledStrategies);
+      return analyzeTimeframeCell(symbol, arr, tf, referenceNowMs);
     }
-    const key = `${symbol}|${tf}|${comboKey}|${arr.length}|${lastClosed.time}|${lastClosed.close}`;
+    const key = `${symbol}|${tf}|${arr.length}|${lastClosed.time}|${lastClosed.close}`;
     const hit = cellCache.get(key);
     if (hit) return hit;
-    const computed = analyzeTimeframeCell(symbol, arr, tf, referenceNowMs, enabledStrategies);
+    const computed = analyzeTimeframeCell(symbol, arr, tf, referenceNowMs);
     cellCache.set(key, computed);
     return computed;
   };

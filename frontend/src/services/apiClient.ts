@@ -3,7 +3,6 @@ import type {
   BacktestReport,
   Candle,
   ConfluenceSignal,
-  EnabledStrategiesConfig,
   InstrumentPipSpec,
   PaperAnalytics,
   PaperTrade,
@@ -79,13 +78,7 @@ export async function setSignalTimeframe(
 export async function runBacktest(
   symbol: AssetSymbol,
   timeframe: Timeframe,
-  preset?: {
-    slPips?: number;
-    tp1Pips?: number;
-    tp2Pips?: number;
-    tp3Pips?: number;
-    enabledStrategies?: EnabledStrategiesConfig;
-  }
+  preset?: { slPips?: number; tp1Pips?: number; tp2Pips?: number; tp3Pips?: number }
 ): Promise<BacktestReport> {
   const res = await fetch('/api/backtest/run', {
     method: 'POST',
@@ -124,43 +117,6 @@ export async function fetchRiskConfig(): Promise<RiskConfigResponse> {
   const res = await fetch('/api/config/risk');
   if (!res.ok) throw new Error(`Risk config HTTP ${res.status}`);
   return res.json();
-}
-
-export interface StrategyConfigResponse {
-  symbol: AssetSymbol;
-  enabledStrategies: EnabledStrategiesConfig;
-  signal: ConfluenceSignal;
-  latestBacktest: BacktestReport | null;
-  backtestHistory: BacktestReport[];
-}
-
-export async function updateStrategyConfig(
-  symbol: AssetSymbol,
-  enabledStrategies: EnabledStrategiesConfig
-): Promise<StrategyConfigResponse> {
-  const res = await fetch('/api/config/strategies', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol, enabledStrategies }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Strategy config HTTP ${res.status}`);
-  }
-  return data as StrategyConfigResponse;
-}
-
-export async function resetStrategyConfig(symbol: AssetSymbol): Promise<StrategyConfigResponse> {
-  const res = await fetch('/api/config/strategies', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ symbol, reset: true }),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    throw new Error((data as { error?: string }).error || `Reset strategy config HTTP ${res.status}`);
-  }
-  return data as StrategyConfigResponse;
 }
 
 export async function updateRiskConfig(payload: RiskConfigPayload): Promise<RiskConfigResponse> {

@@ -2,7 +2,6 @@ import {
   type AssetSymbol,
   type ConfluenceSignal,
   type Direction,
-  type EnabledStrategiesConfig,
   type HypotheticalEntryPlan,
   type MarketStructureRegime,
   type ProviderStatus,
@@ -20,12 +19,6 @@ import type { MtfSummary } from './mtfAnalyzer.js';
 export interface SignalValidationInput {
   symbol: AssetSymbol;
   primaryTimeframe: Timeframe;
-  enabledStrategies: EnabledStrategiesConfig;
-  activeStrategyCount: number;
-  availableScore: number;
-  earnedScore: number;
-  confirmationPct: number;
-  enabledStrategyNames: string[];
   candidateDirection: Direction;
   confluenceScore: number;
   alignedConfirmedCount: number;
@@ -50,12 +43,6 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const {
     symbol,
     primaryTimeframe,
-    enabledStrategies,
-    activeStrategyCount,
-    availableScore,
-    earnedScore,
-    confirmationPct,
-    enabledStrategyNames,
     candidateDirection,
     confluenceScore,
     strategyConflict,
@@ -80,76 +67,44 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const rrTp2 = Number((researchPreset.tp2Pips / Math.max(1, researchPreset.slPips)).toFixed(2));
   const rrTp3 = Number((researchPreset.tp3Pips / Math.max(1, researchPreset.slPips)).toFixed(2));
 
+  // Condition 1: Valid SMC Market Structure evidence (must be BULLISH or BEARISH, never MIXED/NEUTRAL)
   const validDir = candidateDirection === 'BULLISH' || candidateDirection === 'BEARISH';
-  const enabledList = strategies.filter((s) => s.enabled);
-
-  // Build active confirmation gates strictly for ENABLED strategies (disabled strategies excluded!)
-  const gates: SignalGateCheck[] = [];
-  let gateIndex = 1;
-
   const smcOk =
-    !enabledStrategies.smc_structure ||
-    (validDir &&
-      smcRegime !== 'CONSOLIDATION' &&
-      smcStrategy.finalDirection === candidateDirection &&
-      smcStrategy.confirmed);
+    validDir &&
+    smcRegime !== 'CONSOLIDATION' &&
+    smcStrategy.finalDirection === candidateDirection &&
+    smcStrategy.confirmed;
 
-  if (enabledStrategies.smc_structure) {
-    gates.push({
-      name: `${gateIndex++}. SMC Market Structure Evidence`,
-      passed: smcOk,
-      detail: smcOk
-        ? `${String(smcStrategy.metrics.bosChochLabel)} (${String(smcStrategy.metrics.swingSequence)}) confirmed`
-        : `${smcStrategy.finalDirection} · ${smcStrategy.unconfirmedConditions[0] || smcStrategy.explanation}`,
-    });
-  }
-
+  // Condition 2: Valid OB/FVG evidence
   const obFvgOk =
-    !enabledStrategies.ob_fvg ||
-    (validDir && obStrategy.finalDirection === candidateDirection && obStrategy.confirmed);
+    validDir &&
+    obStrategy.finalDirection === candidateDirection &&
+    obStrategy.confirmed;
 
-  if (enabledStrategies.ob_fvg) {
-    gates.push({
-      name: `${gateIndex++}. Order Blocks & FVG Evidence`,
-      passed: obFvgOk,
-      detail: obFvgOk
-        ? `${String(obStrategy.metrics.obStatus)} | ${String(obStrategy.metrics.fvgStatus)}`
-        : `${obStrategy.finalDirection} · ${obStrategy.unconfirmedConditions[0] || 'Awaiting confirmed OB/FVG closed-candle reaction'}`,
-    });
-  }
-
+  // Condition 3: Valid RSI(14) Divergence confirmation (all 3 required strategies must confirm; no unconfirmed bypass)
   const rsiDivOk =
-    !enabledStrategies.rsi_divergence ||
-    (validDir &&
-      rsiStrategy.finalDirection === candidateDirection &&
-      rsiStrategy.confirmed &&
-      !Boolean(rsiStrategy.metrics.invalidated));
+    validDir &&
+    rsiStrategy.finalDirection === candidateDirection &&
+    rsiStrategy.confirmed &&
+    !Boolean(rsiStrategy.metrics.invalidated);
 
-  if (enabledStrategies.rsi_divergence) {
-    gates.push({
-      name: `${gateIndex++}. RSI(14) Divergence Confirmation`,
-      passed: rsiDivOk,
-      detail: rsiDivOk
-        ? `${String(rsiStrategy.metrics.divergenceStatus)} (RSI ${String(rsiStrategy.metrics.rsi14 ?? 'N/A')} · ${String(rsiStrategy.metrics.rsiSwings ?? '')})`
-        : `${rsiStrategy.finalDirection} · ${rsiStrategy.unconfirmedConditions[0] || 'No confirmed Regular or Hidden RSI(14) divergence on closed candles'}`,
-    });
-  }
-
-  // Condition: Closed-candle validation across ONLY enabled strategies + 5M entry bar
+  // Condition 4: Closed-candle validation (never incomplete candles)
   const closedCandleOk =
     validDir &&
     mtf.latestBarIsClosed &&
-    enabledList.every((s) => Boolean(s.metrics.closedCandleConfirmed)) &&
+    Boolean(smcStrategy.metrics.closedCandleConfirmed) &&
+    Boolean(obStrategy.metrics.closedCandleConfirmed) &&
+    Boolean(rsiStrategy.metrics.closedCandleConfirmed) &&
     mtf.ltfTrigger === candidateDirection;
 
-  // Condition: No critical data-quality errors
+  // Condition 5: No critical data-quality errors
   const dataQualityOk = providerStatus.entryAllowed && mtf.criticalDataQualityError === null;
 
-  // Conflict check across timeframes (HTF vs 5M / MTF) and ENABLED strategies
+  // Conflict check across timeframes (HTF vs 5M / MTF) and strategies (opposing directions)
   const hasConflict = mtf.hasTimeframeConflict || strategyConflict;
   const conflictParts: string[] = [];
   if (mtf.conflictDetails) conflictParts.push(mtf.conflictDetails);
-  if (strategyConflict) conflictParts.push('Enabled strategies contain opposing directional signals');
+  if (strategyConflict) conflictParts.push('Strategies contain opposing directional signals');
   const conflictDetails = conflictParts.length > 0 ? conflictParts.join(' | ') : null;
 
   const mtfAlignmentOk =
@@ -164,16 +119,37 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const notDuplicateBar =
     lastEmittedSignalBarTime === null || latestClosedBarTime > lastEmittedSignalBarTime;
 
-  gates.push(
+  const gates: SignalGateCheck[] = [
     {
-      name: `${gateIndex++}. Closed-Candle Validation (5M Entry)`,
-      passed: closedCandleOk,
-      detail: closedCandleOk
-        ? `Closed ${primaryTimeframe.toUpperCase()} confirmation across ${activeStrategyCount}/${activeStrategyCount} enabled module(s) (${mtf.ltfTrigger})`
-        : `Incomplete or unaligned ${primaryTimeframe.toUpperCase()} close (trigger: ${mtf.ltfTrigger}, 1M supp: ${mtf.supplementary1m})`,
+      name: '1. SMC Market Structure Evidence',
+      passed: smcOk,
+      detail: smcOk
+        ? `${String(smcStrategy.metrics.bosChochLabel)} (${String(smcStrategy.metrics.swingSequence)}) confirmed`
+        : `${smcStrategy.finalDirection} · ${smcStrategy.unconfirmedConditions[0] || smcStrategy.explanation}`,
     },
     {
-      name: `${gateIndex++}. Data Quality & Feed Integrity`,
+      name: '2. Order Blocks & FVG Evidence',
+      passed: obFvgOk,
+      detail: obFvgOk
+        ? `${String(obStrategy.metrics.obStatus)} | ${String(obStrategy.metrics.fvgStatus)}`
+        : `${obStrategy.finalDirection} · ${obStrategy.unconfirmedConditions[0] || 'Awaiting confirmed OB/FVG closed-candle reaction'}`,
+    },
+    {
+      name: '3. RSI(14) Divergence Confirmation',
+      passed: rsiDivOk,
+      detail: rsiDivOk
+        ? `${String(rsiStrategy.metrics.divergenceStatus)} (RSI ${String(rsiStrategy.metrics.rsi14 ?? 'N/A')} · ${String(rsiStrategy.metrics.rsiSwings ?? '')})`
+        : `${rsiStrategy.finalDirection} · ${rsiStrategy.unconfirmedConditions[0] || 'No confirmed Regular or Hidden RSI(14) divergence on closed candles'}`,
+    },
+    {
+      name: '4. Closed-Candle Validation (5M Entry)',
+      passed: closedCandleOk,
+      detail: closedCandleOk
+        ? `Closed ${primaryTimeframe.toUpperCase()} confirmation across all 3 modules (${mtf.ltfTrigger}); 1M supp: ${mtf.supplementary1m}`
+        : `Incomplete or partial ${primaryTimeframe.toUpperCase()} close (trigger: ${mtf.ltfTrigger}, 1M supp: ${mtf.supplementary1m})`,
+    },
+    {
+      name: '5. Data Quality & Feed Integrity',
       passed: dataQualityOk,
       detail: dataQualityOk
         ? `Feed LIVE (${providerStatus.primarySource}) · ${primaryTimeframe.toUpperCase()} DQ: ${mtf.tfMatrix[primaryTimeframe].dataQuality}`
@@ -194,8 +170,8 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
         : !notDuplicateBar
           ? 'Already evaluated/logged for current closed 5M candle'
           : `Preset ${researchPreset.slPips}p SL / ${researchPreset.tp1Pips}/${researchPreset.tp2Pips}/${researchPreset.tp3Pips}p TP (${rrTp1}/${rrTp2}/${rrTp3}R)`,
-    }
-  );
+    },
+  ];
 
   const allPassed = gates.every((g) => g.passed) && entryPlan !== null;
 
@@ -214,7 +190,7 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   } else if (hasConflict && !allPassed) {
     signalStatus = 'CONFLICT';
     statusLabel = 'CONFLICT';
-    reasonForSignal = `Entry blocked by directional CONFLICT: ${conflictDetails}. Enabled strategies and 7-TF bias must agree.`;
+    reasonForSignal = `Entry blocked by directional CONFLICT: ${conflictDetails}. All higher timeframes and 5M strategies must align cleanly.`;
   } else if (!riskProtectionOk) {
     signalStatus = 'WAITING';
     statusLabel = 'RISK LIMIT LOCKOUT';
@@ -222,28 +198,29 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   } else if (allPassed && entryPlan) {
     action = entryPlan.direction;
     signalStatus = entryPlan.direction;
-    statusLabel = `CONFIRMED ${entryPlan.direction} (${activeStrategyCount}/3 ACTIVE · 5M)`;
-    reasonForSignal = `${entryPlan.direction} 5M setup confirmed across all ${activeStrategyCount} enabled module(s) [${enabledStrategyNames.join(
-      ', '
-    )}] (${earnedScore}/${availableScore} pts · ${confirmationPct}%, HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}). Educational paper simulation only.`;
+    statusLabel = `CONFIRMED ${entryPlan.direction} (5M PAPER)`;
+    reasonForSignal = `${entryPlan.direction} 5M setup confirmed across all 3 modules: ${String(
+      smcStrategy.metrics.bosChochLabel
+    )}, ${String(obStrategy.metrics.obStatus)} / ${String(obStrategy.metrics.fvgStatus)}, and ${String(
+      rsiStrategy.metrics.divergenceStatus
+    )} (RSI ${String(rsiStrategy.metrics.rsi14 ?? '')}) with HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}. Educational paper simulation only.`;
   } else {
     signalStatus = 'WAITING';
     statusLabel = 'WAITING';
     const pendingList = gates.filter((g) => !g.passed).map((g) => g.name.replace(/^\d+\.\s*/, ''));
-    reasonForSignal = `Active [${enabledStrategyNames.join(', ')}] (${activeStrategyCount}/3) awaiting confirmation on closed ${primaryTimeframe.toUpperCase()} candle: ${pendingList.join(
+    reasonForSignal = `All 3 confirmation gates are required before BUY/SELL. Currently WAITING for: ${pendingList.join(
       ', '
     )}.`;
   }
 
-  const confirmedCount = enabledList.filter(
+  const confirmedCount = strategies.filter(
     (s) => validDir && s.finalDirection === candidateDirection && s.confirmed
   ).length;
-
   const strategyConfirmationSummary = allPassed
-    ? `${confirmedCount}/${activeStrategyCount} Enabled Confirmed (${action} · ${earnedScore}/${availableScore} pts)`
-    : `${confirmedCount}/${activeStrategyCount} Enabled Confirmed (${signalStatus} · ${earnedScore}/${availableScore} pts)`;
+    ? `3/3 Strategies Confirmed (${action})`
+    : `${confirmedCount}/3 Strategies Confirmed (${signalStatus})`;
 
-  const mixedOrUnconfirmedReasons = enabledList
+  const mixedOrUnconfirmedReasons = strategies
     .filter((s) => !s.confirmed || s.finalDirection === 'MIXED' || s.finalDirection === 'NEUTRAL')
     .map(
       (s) =>
@@ -267,7 +244,12 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   for (const r of mixedOrUnconfirmedReasons) {
     blockingReasons.push(r);
   }
-  if (!closedCandleOk && smcOk && obFvgOk && rsiDivOk) {
+  if (
+    !closedCandleOk &&
+    smcOk &&
+    obFvgOk &&
+    rsiDivOk
+  ) {
     blockingReasons.push(
       `5M closed-candle trigger mismatch (${mtf.ltfTrigger} vs ${candidateDirection}); awaiting aligned 5M close`
     );
@@ -276,33 +258,29 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     blockingReasons.push('Current closed 5M candle has already been evaluated (duplicate signal guard)');
   }
 
-  const reliabilityPrefix =
-    activeStrategyCount < 3
-      ? `Active mode uses ${activeStrategyCount}/3 strategy (${availableScore} pts max) — lower multi-pillar confirmation than full 3/3 confluence.`
-      : 'Full 3/3 institutional strategy configuration active (100 pts max).';
-
   const whyNoTrade = {
     blocked: !allPassed,
     decision: signalStatus,
     headline: allPassed
-      ? `${action} setup verified — ${activeStrategyCount}/${activeStrategyCount} enabled module(s) & required gates passed`
+      ? `${action} setup verified — all 3 strategies & 7-TF confirmation gates passed`
       : signalStatus === 'CONFLICT'
-        ? `NO TRADE — CONFLICT between timeframe/enabled strategy directions (${conflictDetails})`
+        ? `NO TRADE — CONFLICT between timeframe/strategy directions (${conflictDetails})`
         : !dataQualityOk
           ? `NO TRADE — ${statusLabel}`
           : !riskProtectionOk
             ? 'NO TRADE — RISK LIMIT LOCKOUT'
-            : `NO TRADE — WAITING for enabled confirmations (${confirmedCount}/${activeStrategyCount} ready)`,
+            : `NO TRADE — WAITING for all 3 strategy confirmations (${confirmedCount}/3 ready)`,
     reasons: allPassed
-      ? [`Enabled modules (${enabledStrategyNames.join(', ')}) and 5M closed-candle gates passed.`]
+      ? ['All 3 institutional strategies (SMC, OB/FVG, RSI(14) Divergence) and 5M closed-candle gates passed.']
       : blockingReasons.length > 0
         ? blockingReasons
         : [reasonForSignal],
-    missingConfirmations: enabledList
+    missingConfirmations: strategies
       .filter((s) => !s.confirmed)
       .map((s) => `${s.name} (${s.finalDirection}): ${s.unconfirmedConditions[0] || 'Unconfirmed'}`),
     conflicts: conflictParts,
-    historicalVsCurrentNote: `${reliabilityPrefix} Historical swings, unmitigated zones, and past divergence pivots provide context only — they NEVER trigger a BUY or SELL without current closed-candle confirmation.`,
+    historicalVsCurrentNote:
+      'Historical swings, unmitigated Order Blocks/FVGs, and past divergence pivots provide background context only — they NEVER trigger a BUY or SELL without current closed-candle confirmation.',
   };
 
   const approvedPlan = allPassed && entryPlan ? entryPlan : null;
@@ -316,17 +294,9 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     whyNoTrade,
     strategyConfirmationSummary,
     alternativeConfirmationEvidence: null,
-    enabledStrategies,
-    activeStrategyCount,
-    availableScore,
-    earnedScore,
-    confirmationPct,
-    enabledStrategyNames,
     confluenceScore,
     scoreDisclaimer:
-      activeStrategyCount < 3
-        ? `Dynamic score (${earnedScore}/${availableScore} pts · ${confirmationPct}%) reflects ${activeStrategyCount}/3 active strategy alignment only — it does NOT represent win probability and carries narrower confirmation than full 3/3 mode.`
-        : `Dynamic score (${earnedScore}/${availableScore} pts · ${confirmationPct}%) measures 3/3 closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.`,
+      'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',
     direction: candidateDirection,
     timeframe: primaryTimeframe,
     htfBias: mtf.htfBias,

@@ -1,20 +1,12 @@
 import {
-  DEFAULT_ENABLED_STRATEGIES,
   PAPER_EXECUTION_TIMEFRAME,
-  STRATEGY_DISPLAY_NAMES,
   SUPPORTED_ASSETS,
   SUPPORTED_TIMEFRAMES,
-  getAvailableStrategyWeight,
-  getEnabledStrategyIds,
-  getStrategyComboKey,
-  getStrategyComboLabel,
-  validateEnabledStrategiesInput,
   type AssetSnapshot,
   type AssetSymbol,
   type BacktestReport,
   type Candle,
   type ConfluenceSignal,
-  type EnabledStrategiesConfig,
   type LiveQuote,
   type NotificationItem,
   type PaperTrade,
@@ -56,17 +48,12 @@ export class TerminalOrchestrator {
     XAUUSD: '',
     BTCUSD: '',
   };
-  private readonly enabledStrategiesBySymbol: Record<AssetSymbol, EnabledStrategiesConfig>;
   private sink: BroadcastSink = { broadcast: () => {} };
   private evalTimer: NodeJS.Timeout | null = null;
   private serverlessBootPromise: Promise<void> | null = null;
 
   constructor(public readonly db: TerminalDatabase) {
     this.notifications = new NotificationService(db);
-    this.enabledStrategiesBySymbol = {
-      XAUUSD: this.db.getStrategyConfig('XAUUSD'),
-      BTCUSD: this.db.getStrategyConfig('BTCUSD'),
-    };
 
     this.paperEngine = new PaperTradeEngine(db, this.notifications, {
       onTradeUpdated: (trade, event) => {
@@ -173,7 +160,6 @@ export class TerminalOrchestrator {
       const allByTf = this.collectClosedCandlesByTf(symbol, 600);
       const candles5m = allByTf['5m'].slice(-limit);
       const pipSpec = this.marketData.getProviderStatus(symbol).pipSpec;
-      const enabledStrategies = this.enabledStrategiesBySymbol[symbol];
       const report = runWalkForwardBacktest(symbol, PAPER_EXECUTION_TIMEFRAME, candles5m, {
         initialBalance: config.paperInitialBalanceUsd,
         pipSize: pipSpec.pipSize,
@@ -184,7 +170,6 @@ export class TerminalOrchestrator {
         tp1Pips: preset.tp1Pips,
         tp2Pips: preset.tp2Pips,
         tp3Pips: preset.tp3Pips,
-        enabledStrategies,
         candlesByTf: allByTf,
       });
       this.db.saveBacktest(report);
@@ -193,7 +178,7 @@ export class TerminalOrchestrator {
         'INFO',
         symbol,
         'Backtester',
-        `Startup 5M [${report.strategyConfigLabel}] (${preset.slPips}/${preset.tp1Pips}/${preset.tp2Pips}/${preset.tp3Pips}p) validation complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper engine armed`
+        `Startup 5M (${preset.slPips}/${preset.tp1Pips}/${preset.tp2Pips}/${preset.tp3Pips}p) 3-strategy validation complete (${report.candlesTested} bars, ${report.totalTrades} trades, PF ${report.profitFactor}) — paper engine armed`
       );
       this.evaluateSymbol(symbol, true);
     }
@@ -224,65 +209,9 @@ export class TerminalOrchestrator {
     return this.evaluateSymbol(symbol, true);
   }
 
-  getStrategyConfig(symbol: AssetSymbol): EnabledStrategiesConfig {
-    return { ...this.enabledStrategiesBySymbol[symbol] };
-  }
-
-  updateStrategyConfig(symbol: AssetSymbol, rawConfig: unknown): {
-    enabledStrategies: EnabledStrategiesConfig;
-    signal: ConfluenceSignal;
-    latestBacktest: BacktestReport | null;
-    backtestHistory: BacktestReport[];
-  } {
-    const check = validateEnabledStrategiesInput(rawConfig);
-    if (!check.ok) {
-      throw new Error(check.error);
-    }
-    const saved = this.db.saveStrategyConfig(symbol, check.config);
-    this.enabledStrategiesBySymbol[symbol] = saved;
-    this.lastDecisionLogKey[symbol] = '';
-
-    const label = getStrategyComboLabel(saved);
-    this.db.insertLog('INFO', symbol, 'DynamicStrategy', `Strategy selection saved: ${label}`);
-    const signal = this.evaluateSymbol(symbol, false);
-
-    // Ensure a dedicated backtest exists for this strategy combination (never mixing combos)
-    const comboKey = getStrategyComboKey(saved);
-    let latestBacktest = this.db.getLatestBacktest(symbol, comboKey);
-    if (!latestBacktest) {
-      const closed5m = this.marketData.getClosedCandles(symbol, PAPER_EXECUTION_TIMEFRAME, 600);
-      if (closed5m.length >= 55) {
-        latestBacktest = this.runManualBacktest(symbol, PAPER_EXECUTION_TIMEFRAME, undefined, saved);
-      }
-    } else {
-      this.sink.broadcast('backtest:completed', latestBacktest);
-    }
-
-    this.sink.broadcast('strategyConfig:updated', {
-      symbol,
-      enabledStrategies: saved,
-      signal,
-    });
-
-    return {
-      enabledStrategies: saved,
-      signal,
-      latestBacktest,
-      backtestHistory: this.db.getBacktestHistory(symbol, 12),
-    };
-  }
-
-  resetStrategyConfig(symbol: AssetSymbol) {
-    return this.updateStrategyConfig(symbol, { ...DEFAULT_ENABLED_STRATEGIES });
-  }
-
   private buildInitialWaitingSignal(symbol: AssetSymbol): ConfluenceSignal {
     const pipSpec = getInstrumentPipSpec(symbol);
     const preset = this.getCurrentResearchPreset();
-    const enabledStrategies = this.enabledStrategiesBySymbol?.[symbol] ?? { ...DEFAULT_ENABLED_STRATEGIES };
-    const enabledIds = getEnabledStrategyIds(enabledStrategies);
-    const availableScore = getAvailableStrategyWeight(enabledStrategies);
-    const enabledNames = enabledIds.map((id) => STRATEGY_DISPLAY_NAMES[id]);
     const now = Date.now();
     return {
       symbol,
@@ -295,19 +224,13 @@ export class TerminalOrchestrator {
         decision: 'WAITING',
         headline: 'NO TRADE — WAITING for closed candles across all 7 timeframes',
         reasons: ['Insufficient closed candle history loaded on initialization'],
-        missingConfirmations: enabledNames,
+        missingConfirmations: ['SMC Market Structure', 'Order Blocks & FVG', 'RSI(14) DIVERGENCE'],
         conflicts: [],
         historicalVsCurrentNote:
           'Historical swings, unmitigated Order Blocks/FVGs, and past divergence pivots provide background context only — they NEVER trigger a BUY or SELL without current closed-candle confirmation.',
       },
-      strategyConfirmationSummary: `0/${enabledIds.length} Enabled Confirmed (WAITING)`,
+      strategyConfirmationSummary: '0/3 Strategies Confirmed (WAITING)',
       alternativeConfirmationEvidence: null,
-      enabledStrategies,
-      activeStrategyCount: enabledIds.length,
-      availableScore,
-      earnedScore: 0,
-      confirmationPct: 0,
-      enabledStrategyNames: enabledNames,
       confluenceScore: 0,
       scoreDisclaimer:
         'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',
@@ -413,7 +336,6 @@ export class TerminalOrchestrator {
 
     const account = this.db.getAccountState();
     const riskProtection = this.paperEngine.getRiskProtectionState();
-    const enabledStrategies = this.enabledStrategiesBySymbol[symbol];
     const signal = evaluateConfluence({
       symbol,
       closedCandlesByTf: closedByTf,
@@ -423,7 +345,6 @@ export class TerminalOrchestrator {
       spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
       riskProtection,
       researchPreset: this.getCurrentResearchPreset(),
-      enabledStrategies,
       lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
       referenceNowMs: Date.now(),
     });
@@ -514,7 +435,6 @@ export class TerminalOrchestrator {
       spread: quote?.spread ?? (symbol === 'XAUUSD' ? 0.35 : 4.0),
       riskProtection,
       researchPreset: this.getCurrentResearchPreset(),
-      enabledStrategies: this.enabledStrategiesBySymbol[symbol],
       lastEmittedSignalBarTime: this.paperEngine.getLastSignalBarTime(symbol),
       referenceNowMs: Date.now(),
     });
@@ -523,8 +443,7 @@ export class TerminalOrchestrator {
   runManualBacktest(
     symbol: AssetSymbol,
     timeframe: Timeframe,
-    presetOverride?: Partial<ResearchPresetConfig>,
-    strategyOverride?: EnabledStrategiesConfig
+    presetOverride?: Partial<ResearchPresetConfig>
   ): BacktestReport {
     const allByTf = this.collectClosedCandlesByTf(symbol, 600);
     const candles = allByTf[timeframe];
@@ -534,7 +453,6 @@ export class TerminalOrchestrator {
     const tp1Pips = presetOverride?.tp1Pips ?? riskState.tp1Pips;
     const tp2Pips = presetOverride?.tp2Pips ?? riskState.tp2Pips;
     const tp3Pips = presetOverride?.tp3Pips ?? riskState.tp3Pips;
-    const enabledStrategies = strategyOverride ?? this.enabledStrategiesBySymbol[symbol];
     const report = runWalkForwardBacktest(symbol, timeframe, candles, {
       initialBalance: config.paperInitialBalanceUsd,
       pipSize: pipSpec.pipSize,
@@ -545,7 +463,6 @@ export class TerminalOrchestrator {
       tp1Pips,
       tp2Pips,
       tp3Pips,
-      enabledStrategies,
       candlesByTf: allByTf,
     });
     this.db.saveBacktest(report);
@@ -553,7 +470,7 @@ export class TerminalOrchestrator {
       'INFO',
       symbol,
       'Backtester',
-      `Manual ${timeframe} [${report.strategyConfigLabel}] (${slPips}/${tp1Pips}/${tp2Pips}/${tp3Pips}p) backtest completed: ${report.totalTrades} trades, WR ${report.winRatePct}%, TP1 ${report.tp1HitRatePct}%, SL ${report.slHitRatePct}%, PF ${report.profitFactor}`
+      `Manual ${timeframe} (${slPips}/${tp1Pips}/${tp2Pips}/${tp3Pips}p) 3-strategy backtest completed: ${report.totalTrades} trades, WR ${report.winRatePct}%, TP1 ${report.tp1HitRatePct}%, SL ${report.slHitRatePct}%, PF ${report.profitFactor}`
     );
     this.sink.broadcast('backtest:completed', report);
     return report;
@@ -564,7 +481,6 @@ export class TerminalOrchestrator {
       symbol,
       quote: this.marketData.getLatestQuote(symbol),
       providerStatus: this.marketData.getProviderStatus(symbol),
-      enabledStrategies: this.getStrategyConfig(symbol),
       signal: this.latestSignals[symbol],
       activeTrade: this.paperEngine.getActiveTrade(symbol),
       tradeState: this.paperEngine.getTradeState(symbol),
@@ -573,12 +489,9 @@ export class TerminalOrchestrator {
 
   getBootstrapState(): TerminalBootstrapState {
     const latestBacktests: Partial<Record<AssetSymbol, BacktestReport>> = {};
-    const backtestHistory: Partial<Record<AssetSymbol, BacktestReport[]>> = {};
     for (const sym of SUPPORTED_ASSETS) {
-      const comboKey = getStrategyComboKey(this.enabledStrategiesBySymbol[sym]);
-      const bt = this.db.getLatestBacktest(sym, comboKey);
+      const bt = this.db.getLatestBacktest(sym);
       if (bt) latestBacktests[sym] = bt;
-      backtestHistory[sym] = this.db.getBacktestHistory(sym, 12);
     }
 
     return {
@@ -591,7 +504,6 @@ export class TerminalOrchestrator {
       notifications: this.db.getNotifications(40),
       logs: this.db.getLogs(100),
       latestBacktests,
-      backtestHistory,
     };
   }
 
