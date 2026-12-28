@@ -9,21 +9,28 @@ import type {
   ConfluenceSignal,
   NotificationItem,
   ProviderStatus,
+  StrategyOutput,
   Timeframe,
 } from '../../shared/types.js';
 import {
   ACTIVE_STRATEGY_IDS,
   ANALYSIS_TIMEFRAMES_DESC,
+  DEFAULT_ENABLED_STRATEGIES,
   FIXED_TRADE_PIPS,
   PAPER_EXECUTION_TIMEFRAME,
+  STRATEGY_DISPLAY_NAMES,
   TIMEFRAME_MS,
+  getStrategyComboKey,
+  validateEnabledStrategiesInput,
+  type EnabledStrategiesConfig,
 } from '../../shared/types.js';
 import { runWalkForwardBacktest } from '../src/backtest/backtester.js';
 import { getInstrumentPipSpec, getSafeCredentialFlags } from '../src/config/env.js';
 import { TerminalDatabase } from '../src/db/database.js';
 import { evaluateConfluence } from '../src/engine/confluenceEngine.js';
-import { analyzeMultiTimeframe } from '../src/engine/mtfAnalyzer.js';
+import { analyzeMultiTimeframe, type MtfSummary } from '../src/engine/mtfAnalyzer.js';
 import { getMarketSessionLabel } from '../src/engine/sessionHelper.js';
+import { validateSignalGates } from '../src/engine/signalValidator.js';
 import { CandleEngine } from '../src/market-data/candleEngine.js';
 import { NotificationService } from '../src/notifications/notificationService.js';
 import { analyzeObAndFvg } from '../src/strategies/obFvg.js';
@@ -158,6 +165,7 @@ function makeConfirmedBuySignal(
   const strategyObj = {
     id: 'smc_structure' as const,
     name: 'SMC Market Structure',
+    enabled: true,
     direction: 'BULLISH' as const,
     finalDirection: 'BULLISH' as const,
     confirmed: true,
@@ -194,6 +202,16 @@ function makeConfirmedBuySignal(
     },
     strategyConfirmationSummary: '3/3 Strategies Confirmed (SMC + OB/FVG + RSI(14) Divergence)',
     alternativeConfirmationEvidence: null,
+    enabledStrategies: { ...DEFAULT_ENABLED_STRATEGIES },
+    activeStrategyCount: 3,
+    availableScore: 100,
+    earnedScore: 86,
+    confirmationPct: 86,
+    enabledStrategyNames: [
+      STRATEGY_DISPLAY_NAMES.smc_structure,
+      STRATEGY_DISPLAY_NAMES.ob_fvg,
+      STRATEGY_DISPLAY_NAMES.rsi_divergence,
+    ],
     confluenceScore: 86,
     scoreDisclaimer:
       'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',
@@ -807,4 +825,326 @@ test('Security: backend credential flags never leak secret values', () => {
   assert.equal(typeof flags.twelveDataConfigured, 'boolean');
   assert.equal(typeof flags.finnhubConfigured, 'boolean');
   assert.equal(typeof flags.oandaConfigured, 'boolean');
+});
+
+test('9. Dynamic Strategy Selection System: 7 combos, dynamic scoring, disabled gate exclusion, DB persistence, XAU/BTC isolation & isolated backtest history', () => {
+  const invalidAllOff = validateEnabledStrategiesInput({
+    smc_structure: false,
+    ob_fvg: false,
+    rsi_divergence: false,
+  });
+  assert.equal(invalidAllOff.ok, false);
+
+  const baseTime = Date.UTC(2026, 10, 1, 8, 0, 0);
+  const series = makeSyntheticCandles('XAUUSD', '5m', 140, 3600, baseTime, 'bull_pullback');
+  const closedByTf: Record<Timeframe, Candle[]> = {
+    '1m': series,
+    '5m': series,
+    '15m': series,
+    '30m': series,
+    '1h': series,
+    '4h': series,
+    '1d': series,
+  };
+
+  const combos: Array<{
+    cfg: EnabledStrategiesConfig;
+    expectedAvailable: number;
+    expectedCount: number;
+  }> = [
+    { cfg: { smc_structure: true, ob_fvg: false, rsi_divergence: false }, expectedAvailable: 36, expectedCount: 1 },
+    { cfg: { smc_structure: false, ob_fvg: true, rsi_divergence: false }, expectedAvailable: 34, expectedCount: 1 },
+    { cfg: { smc_structure: false, ob_fvg: false, rsi_divergence: true }, expectedAvailable: 30, expectedCount: 1 },
+    { cfg: { smc_structure: true, ob_fvg: true, rsi_divergence: false }, expectedAvailable: 70, expectedCount: 2 },
+    { cfg: { smc_structure: true, ob_fvg: false, rsi_divergence: true }, expectedAvailable: 66, expectedCount: 2 },
+    { cfg: { smc_structure: false, ob_fvg: true, rsi_divergence: true }, expectedAvailable: 64, expectedCount: 2 },
+    { cfg: { smc_structure: true, ob_fvg: true, rsi_divergence: true }, expectedAvailable: 100, expectedCount: 3 },
+  ];
+
+  for (const combo of combos) {
+    const sig = evaluateConfluence({
+      symbol: 'XAUUSD',
+      closedCandlesByTf: closedByTf,
+      primaryTimeframe: '5m',
+      providerStatus: makeLiveProviderStatus('XAUUSD', true),
+      accountBalanceUsd: 100_000,
+      spread: 0.35,
+      enabledStrategies: combo.cfg,
+    });
+
+    assert.equal(sig.availableScore, combo.expectedAvailable);
+    assert.equal(sig.activeStrategyCount, combo.expectedCount);
+    assert.equal(sig.strategies.length, 3);
+    assert.ok(sig.earnedScore >= 0 && sig.earnedScore <= combo.expectedAvailable);
+    assert.equal(
+      sig.confirmationPct,
+      Math.round((sig.earnedScore / combo.expectedAvailable) * 100)
+    );
+
+    const disabledStrategies = sig.strategies.filter((s) => !combo.cfg[s.id]);
+    for (const dis of disabledStrategies) {
+      assert.equal(dis.enabled, false);
+      assert.equal(dis.scoreContribution, 0);
+      assert.equal(dis.finalDirection, 'NEUTRAL');
+      assert.equal(dis.confirmed, false);
+      assert.equal(sig.whyNoTrade.missingConfirmations.includes(dis.name), false);
+    }
+
+    if (!combo.cfg.smc_structure) {
+      assert.equal(sig.gates.some((g) => g.name.includes('SMC Market Structure')), false);
+    }
+    if (!combo.cfg.ob_fvg) {
+      assert.equal(sig.gates.some((g) => g.name.includes('Order Blocks & FVG')), false);
+    }
+    if (!combo.cfg.rsi_divergence) {
+      assert.equal(sig.gates.some((g) => g.name.includes('RSI(14) Divergence')), false);
+    }
+  }
+
+  // Opposing enabled strategy triggers CONFLICT, whereas disabling that opposing strategy removes artificial conflict
+  const mockStrat = (
+    id: 'smc_structure' | 'ob_fvg' | 'rsi_divergence',
+    dir: 'BULLISH' | 'BEARISH' | 'NEUTRAL',
+    confirmed: boolean,
+    enabled = true
+  ): StrategyOutput => ({
+    id,
+    name: STRATEGY_DISPLAY_NAMES[id],
+    enabled,
+    direction: dir,
+    finalDirection: dir,
+    confirmed,
+    confirmedDirection: confirmed && (dir === 'BULLISH' || dir === 'BEARISH') ? dir : 'NONE',
+    weight: id === 'smc_structure' ? 36 : id === 'ob_fvg' ? 34 : 30,
+    scoreContribution: enabled && confirmed ? (id === 'smc_structure' ? 36 : id === 'ob_fvg' ? 34 : 30) : 0,
+    evidence: [enabled ? `${id} ${dir}` : `${id} disabled`],
+    bullishEvidence: enabled && dir === 'BULLISH' ? [`${id} bullish`] : [],
+    bearishEvidence: enabled && dir === 'BEARISH' ? [`${id} bearish`] : [],
+    historicalEvidence: [],
+    currentCandleEvidence: [],
+    unconfirmedConditions: enabled && !confirmed ? ['Awaiting confirmation'] : [],
+    dataQuality: 'GOOD',
+    explanation: `${id} test state`,
+    timeframe: '5m',
+    signalTimestamp: baseTime,
+    metrics: {
+      closedCandleConfirmed: confirmed,
+      bosChochLabel: dir === 'BULLISH' ? 'BOS UP' : 'BOS DOWN',
+      swingSequence: 'HH/HL',
+      obStatus: 'Fresh OB',
+      fvgStatus: 'Fresh FVG',
+      divergenceStatus: 'Confirmed Divergence',
+      rsi14: 44,
+      rsiSwings: 'HL',
+      invalidated: false,
+    },
+  });
+  const rawMtf = analyzeMultiTimeframe(
+    'XAUUSD',
+    closedByTf,
+    '5m',
+    undefined,
+    DEFAULT_ENABLED_STRATEGIES
+  );
+  const mtfAlignedBull: MtfSummary = {
+    ...rawMtf,
+    htfBias: 'BULLISH',
+    mtfSetup: 'BULLISH',
+    ltfTrigger: 'BULLISH',
+    supplementary1m: 'BULLISH',
+    hasTimeframeConflict: false,
+    conflictDetails: null,
+    criticalDataQualityError: null,
+    latestClosedBarTime: baseTime + 300_000,
+    latestBarIsClosed: true,
+    tfMatrix: {
+      ...rawMtf.tfMatrix,
+      '5m': {
+        ...rawMtf.tfMatrix['5m'],
+        direction: 'BULLISH',
+        candleConfirmed: true,
+        dataQuality: 'GOOD',
+      },
+    },
+  };
+  const smcBull = mockStrat('smc_structure', 'BULLISH', true, true);
+  const obBull = mockStrat('ob_fvg', 'BULLISH', true, true);
+  const rsiBear = mockStrat('rsi_divergence', 'BEARISH', true, true);
+  const planBull = {
+    direction: 'BUY' as const,
+    entry: 3650,
+    entryZoneLow: 3648,
+    entryZoneHigh: 3652,
+    stopLoss: 3635,
+    tp1: 3670,
+    tp2: 3680,
+    tp3: 3700,
+    pipSize: 0.1,
+    slPips: 150,
+    tp1Pips: 200,
+    tp2Pips: 300,
+    tp3Pips: 500,
+    slPriceDistance: 15,
+    tp1PriceDistance: 20,
+    tp2PriceDistance: 30,
+    tp3PriceDistance: 50,
+    riskRewardTp1: 1.33,
+    riskRewardTp2: 2.0,
+    riskRewardTp3: 3.33,
+    positionUnits: 6,
+    riskAmountUsd: 90,
+    riskPct: 0.09,
+  };
+  const conflictAllThree = validateSignalGates({
+    symbol: 'XAUUSD',
+    primaryTimeframe: '5m',
+    enabledStrategies: DEFAULT_ENABLED_STRATEGIES,
+    activeStrategyCount: 3,
+    availableScore: 100,
+    earnedScore: 56,
+    confirmationPct: 56,
+    enabledStrategyNames: [
+      STRATEGY_DISPLAY_NAMES.smc_structure,
+      STRATEGY_DISPLAY_NAMES.ob_fvg,
+      STRATEGY_DISPLAY_NAMES.rsi_divergence,
+    ],
+    candidateDirection: 'BULLISH',
+    confluenceScore: 56,
+    alignedConfirmedCount: 2,
+    strategyConflict: true,
+    strategies: [smcBull, obBull, rsiBear],
+    smcRegime: 'BULLISH_TREND',
+    smcStrategy: smcBull,
+    obStrategy: obBull,
+    rsiStrategy: rsiBear,
+    mtf: mtfAlignedBull,
+    providerStatus: makeLiveProviderStatus('XAUUSD', true),
+    researchPreset: { slPips: 150, tp1Pips: 200, tp2Pips: 300, tp3Pips: 500 },
+    entryPlan: planBull,
+    activeSession: 'NY_AM_KILLZONE',
+    latestClosedBarTime: baseTime + 300_000,
+    lastEmittedSignalBarTime: null,
+    priceSource: 'Swissquote XAU/USD',
+  });
+  assert.equal(conflictAllThree.signalStatus, 'CONFLICT');
+  assert.equal(conflictAllThree.action, 'WAITING');
+
+  const rsiDisabled = mockStrat('rsi_divergence', 'NEUTRAL', false, false);
+  const resolvedTwoOfThree = validateSignalGates({
+    symbol: 'XAUUSD',
+    primaryTimeframe: '5m',
+    enabledStrategies: { smc_structure: true, ob_fvg: true, rsi_divergence: false },
+    activeStrategyCount: 2,
+    availableScore: 70,
+    earnedScore: 70,
+    confirmationPct: 100,
+    enabledStrategyNames: [STRATEGY_DISPLAY_NAMES.smc_structure, STRATEGY_DISPLAY_NAMES.ob_fvg],
+    candidateDirection: 'BULLISH',
+    confluenceScore: 100,
+    alignedConfirmedCount: 2,
+    strategyConflict: false,
+    strategies: [smcBull, obBull, rsiDisabled],
+    smcRegime: 'BULLISH_TREND',
+    smcStrategy: smcBull,
+    obStrategy: obBull,
+    rsiStrategy: rsiDisabled,
+    mtf: mtfAlignedBull,
+    providerStatus: makeLiveProviderStatus('XAUUSD', true),
+    researchPreset: { slPips: 150, tp1Pips: 200, tp2Pips: 300, tp3Pips: 500 },
+    entryPlan: planBull,
+    activeSession: 'NY_AM_KILLZONE',
+    latestClosedBarTime: baseTime + 300_000,
+    lastEmittedSignalBarTime: null,
+    priceSource: 'Swissquote XAU/USD',
+  });
+  assert.equal(resolvedTwoOfThree.signalStatus, 'BUY');
+  assert.equal(resolvedTwoOfThree.action, 'BUY');
+  assert.equal(resolvedTwoOfThree.availableScore, 70);
+  assert.equal(resolvedTwoOfThree.earnedScore, 70);
+  assert.equal(resolvedTwoOfThree.confirmationPct, 100);
+  assert.match(resolvedTwoOfThree.scoreDisclaimer, /narrower confirmation/i);
+  assert.equal(resolvedTwoOfThree.gates.some((g) => g.name.includes('RSI(14) Divergence')), false);
+
+  // Persistence across DB close/reopen + strict XAUUSD / BTCUSD separation + isolated backtest history
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'terminal-dyn-strat-'));
+  const dbPath = path.join(tmpDir, 'dyn.db');
+  let db = new TerminalDatabase(dbPath, 100_000);
+
+  assert.throws(() =>
+    db.saveStrategyConfig('XAUUSD', { smc_structure: false, ob_fvg: false, rsi_divergence: false })
+  );
+
+  const xauCfg: EnabledStrategiesConfig = {
+    smc_structure: true,
+    ob_fvg: false,
+    rsi_divergence: false,
+  };
+  const btcCfg: EnabledStrategiesConfig = {
+    smc_structure: false,
+    ob_fvg: true,
+    rsi_divergence: true,
+  };
+  db.saveStrategyConfig('XAUUSD', xauCfg);
+  db.saveStrategyConfig('BTCUSD', btcCfg);
+
+  const btSmc = runWalkForwardBacktest('XAUUSD', '5m', series, {
+    initialBalance: 100_000,
+    pipSize: 0.1,
+    enabledStrategies: xauCfg,
+  });
+  const btPair = runWalkForwardBacktest('XAUUSD', '5m', series, {
+    initialBalance: 100_000,
+    pipSize: 0.1,
+    enabledStrategies: { smc_structure: true, ob_fvg: true, rsi_divergence: false },
+  });
+  const btAll = runWalkForwardBacktest('XAUUSD', '5m', series, {
+    initialBalance: 100_000,
+    pipSize: 0.1,
+    enabledStrategies: DEFAULT_ENABLED_STRATEGIES,
+  });
+
+  assert.equal(btSmc.strategyConfigKey, 'smc_structure');
+  assert.deepEqual(
+    btSmc.strategyBreakdown.map((s) => s.strategyId),
+    ['smc_structure']
+  );
+  assert.equal(btPair.strategyConfigKey, 'smc_structure+ob_fvg');
+  assert.deepEqual(
+    btPair.strategyBreakdown.map((s) => s.strategyId),
+    ['smc_structure', 'ob_fvg']
+  );
+  assert.equal(btAll.strategyConfigKey, 'smc_structure+ob_fvg+rsi_divergence');
+  assert.deepEqual(
+    btAll.strategyBreakdown.map((s) => s.strategyId),
+    ['smc_structure', 'ob_fvg', 'rsi_divergence']
+  );
+
+  db.saveBacktest(btSmc);
+  db.saveBacktest(btPair);
+  db.saveBacktest(btAll);
+
+  db.close();
+  db = new TerminalDatabase(dbPath, 100_000);
+
+  assert.deepEqual(db.getStrategyConfig('XAUUSD'), xauCfg);
+  assert.deepEqual(db.getStrategyConfig('BTCUSD'), btcCfg);
+
+  const latestSmcOnly = db.getLatestBacktest('XAUUSD', getStrategyComboKey(xauCfg));
+  const latestPair = db.getLatestBacktest('XAUUSD', 'smc_structure+ob_fvg');
+  const latestAll = db.getLatestBacktest('XAUUSD', getStrategyComboKey(DEFAULT_ENABLED_STRATEGIES));
+  assert.ok(latestSmcOnly && latestSmcOnly.strategyConfigKey === 'smc_structure');
+  assert.ok(latestPair && latestPair.strategyConfigKey === 'smc_structure+ob_fvg');
+  assert.ok(
+    latestAll && latestAll.strategyConfigKey === 'smc_structure+ob_fvg+rsi_divergence'
+  );
+
+  const history = db.getBacktestHistory('XAUUSD', 10);
+  assert.equal(history.length, 3);
+  assert.equal(
+    new Set(history.map((h) => h.strategyConfigKey)).size,
+    3
+  );
+
+  db.close();
+  fs.rmSync(tmpDir, { recursive: true, force: true });
 });

@@ -252,6 +252,7 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
     return {
       id: 'rsi_divergence',
       name: 'RSI(14) DIVERGENCE',
+      enabled: true,
       direction: 'NEUTRAL',
       finalDirection: 'NEUTRAL',
       confirmed: false,
@@ -297,6 +298,7 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
     return {
       id: 'rsi_divergence',
       name: 'RSI(14) DIVERGENCE',
+      enabled: true,
       direction: 'NEUTRAL',
       finalDirection: 'NEUTRAL',
       confirmed: false,
@@ -534,6 +536,7 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
   return {
     id: 'rsi_divergence',
     name: 'RSI(14) DIVERGENCE',
+    enabled: true,
     direction,
     finalDirection: direction,
     confirmed,

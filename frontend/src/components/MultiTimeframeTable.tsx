@@ -104,16 +104,22 @@ export function MultiTimeframeTable({ signal }: MultiTimeframeTableProps) {
                     </span>
                   </td>
 
-                  <td className="font-mono-num px-3 py-2.5 text-[11px] text-slate-200">
-                    {cell?.bosChoch ?? 'NONE'}
+                  <td className="font-mono-num px-3 py-2.5 text-[11px]">
+                    <span className={cell?.bosChoch === 'DISABLED' ? 'text-slate-500' : 'text-slate-200'}>
+                      {cell?.bosChoch ?? 'NONE'}
+                    </span>
                   </td>
 
-                  <td className="font-mono-num px-3 py-2.5 text-[11px] text-slate-300">
-                    {cell?.orderBlockStatus ?? 'NONE'}
+                  <td className="font-mono-num px-3 py-2.5 text-[11px]">
+                    <span className={cell?.orderBlockStatus === 'DISABLED' ? 'text-slate-500' : 'text-slate-300'}>
+                      {cell?.orderBlockStatus ?? 'NONE'}
+                    </span>
                   </td>
 
-                  <td className="font-mono-num px-3 py-2.5 text-[11px] text-slate-300">
-                    {cell?.fvgStatus ?? 'NONE'}
+                  <td className="font-mono-num px-3 py-2.5 text-[11px]">
+                    <span className={cell?.fvgStatus === 'DISABLED' ? 'text-slate-500' : 'text-slate-300'}>
+                      {cell?.fvgStatus ?? 'NONE'}
+                    </span>
                   </td>
 
                   <td className="font-mono-num px-3 py-2.5 text-[11px]">
@@ -124,13 +130,15 @@ export function MultiTimeframeTable({ signal }: MultiTimeframeTableProps) {
                     </span>
                     <span
                       className={
-                        cell?.rsiDivergenceStatus?.includes('BULL')
-                          ? 'font-semibold text-emerald-400'
-                          : cell?.rsiDivergenceStatus?.includes('BEAR')
-                            ? 'font-semibold text-rose-400'
-                            : cell?.rsiDivergenceStatus?.includes('INVALIDATED')
-                              ? 'text-amber-300'
-                              : 'text-slate-300'
+                        cell?.rsiDivergenceStatus === 'DISABLED'
+                          ? 'text-slate-500'
+                          : cell?.rsiDivergenceStatus?.includes('BULL')
+                            ? 'font-semibold text-emerald-400'
+                            : cell?.rsiDivergenceStatus?.includes('BEAR')
+                              ? 'font-semibold text-rose-400'
+                              : cell?.rsiDivergenceStatus?.includes('INVALIDATED')
+                                ? 'text-amber-300'
+                                : 'text-slate-300'
                       }
                     >
                       {cell?.rsiDivergenceStatus ?? 'NONE'}

@@ -36,6 +36,7 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
     return {
       id: 'ob_fvg',
       name: 'Order Blocks & FVG',
+      enabled: true,
       direction: 'NEUTRAL',
       finalDirection: 'NEUTRAL',
       confirmed: false,
@@ -73,6 +74,7 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
     return {
       id: 'ob_fvg',
       name: 'Order Blocks & FVG',
+      enabled: true,
       direction: 'NEUTRAL',
       finalDirection: 'NEUTRAL',
       confirmed: false,
@@ -454,6 +456,7 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
   return {
     id: 'ob_fvg',
     name: 'Order Blocks & FVG',
+    enabled: true,
     direction,
     finalDirection: direction,
     confirmed,

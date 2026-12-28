@@ -2,7 +2,9 @@ import { Router, type Request, type Response } from 'express';
 import {
   SUPPORTED_ASSETS,
   SUPPORTED_TIMEFRAMES,
+  validateEnabledStrategiesInput,
   type AssetSymbol,
+  type EnabledStrategiesConfig,
   type Timeframe,
 } from '../../../shared/types.js';
 import { config, getSafeCredentialFlags } from '../config/env.js';
@@ -114,12 +116,26 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
     }
     const tf = parseTimeframe(req.body?.timeframe, '5m');
     const body = (req.body || {}) as Record<string, unknown>;
-    const report = orchestrator.runManualBacktest(symbol, tf, {
-      slPips: typeof body.slPips === 'number' && body.slPips >= 10 ? body.slPips : undefined,
-      tp1Pips: typeof body.tp1Pips === 'number' && body.tp1Pips >= 10 ? body.tp1Pips : undefined,
-      tp2Pips: typeof body.tp2Pips === 'number' && body.tp2Pips >= 10 ? body.tp2Pips : undefined,
-      tp3Pips: typeof body.tp3Pips === 'number' && body.tp3Pips >= 10 ? body.tp3Pips : undefined,
-    });
+    let strategyOverride: EnabledStrategiesConfig | undefined;
+    if (body.enabledStrategies !== undefined) {
+      const check = validateEnabledStrategiesInput(body.enabledStrategies);
+      if (!check.ok) {
+        res.status(400).json({ error: check.error });
+        return;
+      }
+      strategyOverride = check.config;
+    }
+    const report = orchestrator.runManualBacktest(
+      symbol,
+      tf,
+      {
+        slPips: typeof body.slPips === 'number' && body.slPips >= 10 ? body.slPips : undefined,
+        tp1Pips: typeof body.tp1Pips === 'number' && body.tp1Pips >= 10 ? body.tp1Pips : undefined,
+        tp2Pips: typeof body.tp2Pips === 'number' && body.tp2Pips >= 10 ? body.tp2Pips : undefined,
+        tp3Pips: typeof body.tp3Pips === 'number' && body.tp3Pips >= 10 ? body.tp3Pips : undefined,
+      },
+      strategyOverride
+    );
     res.json(report);
   });
 
@@ -175,6 +191,48 @@ export function createApiRouter(orchestrator: TerminalOrchestrator): Router {
         BTCUSD: orchestrator.marketData.getProviderStatus('BTCUSD').pipSpec,
       },
     });
+  });
+
+  router.get('/config/strategies', (req: Request, res: Response) => {
+    const rawSym = req.query.symbol;
+    if (rawSym !== undefined) {
+      const symbol = parseAsset(rawSym);
+      if (!symbol) {
+        res.status(400).json({ error: 'Only XAUUSD and BTCUSD are supported.' });
+        return;
+      }
+      res.json({
+        symbol,
+        enabledStrategies: orchestrator.getStrategyConfig(symbol),
+      });
+      return;
+    }
+    res.json({
+      configs: {
+        XAUUSD: orchestrator.getStrategyConfig('XAUUSD'),
+        BTCUSD: orchestrator.getStrategyConfig('BTCUSD'),
+      },
+    });
+  });
+
+  router.post('/config/strategies', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const symbol = parseAsset(body.symbol);
+    if (!symbol) {
+      res.status(400).json({ error: 'Only XAUUSD and BTCUSD are supported.' });
+      return;
+    }
+    try {
+      const result = body.reset === true
+        ? orchestrator.resetStrategyConfig(symbol)
+        : orchestrator.updateStrategyConfig(symbol, body.enabledStrategies);
+      res.json({
+        symbol,
+        ...result,
+      });
+    } catch (err) {
+      res.status(400).json({ error: (err as Error).message });
+    }
   });
 
   router.get('/logs', (_req: Request, res: Response) => {

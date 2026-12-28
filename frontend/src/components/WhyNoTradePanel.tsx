@@ -22,7 +22,7 @@ export function WhyNoTradePanel({ signal, activeTrade }: WhyNoTradePanelProps) {
   const consolidatedDecision: SignalStatus = lockedTrade ? lockedTrade.side : signal.signalStatus;
 
   const mixedOrConflictingStrategies = signal.strategies.filter(
-    (s) => s.finalDirection === 'MIXED' || !s.confirmed
+    (s) => s.enabled && (s.finalDirection === 'MIXED' || !s.confirmed)
   );
 
   return (
@@ -92,11 +92,11 @@ export function WhyNoTradePanel({ signal, activeTrade }: WhyNoTradePanelProps) {
           {/* Strategy Confirmation Status */}
           <div className="border border-[#172235] bg-[#080d17] p-3">
             <span className="block text-[10px] font-semibold tracking-wider text-slate-400 uppercase">
-              Unconfirmed / Conflicting Modules ({mixedOrConflictingStrategies.length}/3)
+              Unconfirmed / Conflicting Modules ({mixedOrConflictingStrategies.length}/{signal.activeStrategyCount})
             </span>
             {report.missingConfirmations.length === 0 ? (
               <p className="mt-1.5 text-[11px] text-emerald-400">
-                All 3 strategies (SMC, OB/FVG, RSI(14) Divergence) confirmed in aligned direction.
+                All {signal.activeStrategyCount}/{signal.activeStrategyCount} enabled module(s) ({signal.enabledStrategyNames.join(', ')}) confirmed in aligned direction.
               </p>
             ) : (
               <ul className="mt-1.5 space-y-1 text-[11px] leading-snug text-amber-200/90">
@@ -120,7 +120,7 @@ export function WhyNoTradePanel({ signal, activeTrade }: WhyNoTradePanelProps) {
               </ul>
             ) : (
               <p className="mt-1.5 text-[11px] text-slate-400">
-                No HTF-vs-5M conflict flagged right now; waiting strictly requires 3/3 strategy gate alignment.
+                No HTF-vs-5M conflict flagged right now; entry requires all {signal.activeStrategyCount}/{signal.activeStrategyCount} enabled strategy gate(s) to align.
               </p>
             )}
             <p className="mt-2 flex items-start gap-1.5 border-t border-[#151e30] pt-2 text-[10px] leading-snug text-slate-400">

@@ -156,17 +156,50 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
           </h2>
         </div>
         <span className="text-[11px] text-slate-400">
-          Closed-Candle Non-Repainting · Entry TF {signal.timeframe.toUpperCase()} · 3 Active Modules Only
+          Closed-Candle Non-Repainting · Entry TF {signal.timeframe.toUpperCase()} · {signal.activeStrategyCount}/3 Active
         </span>
       </div>
 
       {signal.strategies.length === 0 ? (
         <div className="px-4 py-8 text-center text-xs text-slate-400">
-          Awaiting sufficient closed candles to evaluate the three institutional strategy modules...
+          Awaiting sufficient closed candles to evaluate enabled institutional strategy modules...
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-4 p-4 lg:grid-cols-3">
-          {signal.strategies.map((strat) => (
+          {signal.strategies.map((strat) =>
+            !strat.enabled ? (
+              <article
+                key={strat.id}
+                className="flex flex-col justify-between space-y-3 border border-[#172235] bg-[#070b13] p-4 opacity-75"
+              >
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#151e30] pb-2.5">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-400">{strat.name}</h3>
+                      <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                        <span className="border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-300 uppercase">
+                          DISABLED
+                        </span>
+                        <span className="border border-[#1e2c44] bg-[#080d17] px-2 py-0.5 text-[10px] text-slate-500 uppercase">
+                          EXCLUDED FROM CONFLUENCE
+                        </span>
+                      </div>
+                    </div>
+                    <div className="text-right">
+                      <span className="block text-[9px] uppercase text-slate-500">Weight</span>
+                      <span className="font-mono-num text-xs font-semibold text-slate-500">
+                        0 / {strat.weight}
+                      </span>
+                    </div>
+                  </div>
+                  <p className="text-xs leading-relaxed text-slate-400">{strat.explanation}</p>
+                </div>
+                <div className="flex items-center justify-between border-t border-[#151e30] pt-2 text-[10px] text-slate-500">
+                  <span>Dynamic Strategy Control</span>
+                  <span>Re-enable above to include</span>
+                </div>
+              </article>
+            ) : (
             <article
               key={strat.id}
               className="flex flex-col justify-between space-y-3 border border-[#1c283d] bg-[#090f1a] p-4"
@@ -334,7 +367,8 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
                 </span>
               </div>
             </article>
-          ))}
+            )
+          )}
         </div>
       )}
     </section>

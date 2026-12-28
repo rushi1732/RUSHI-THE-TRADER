@@ -1,9 +1,12 @@
 import { BarChart3, FlaskConical, Play, RotateCcw, Shield } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
+  DEFAULT_ENABLED_STRATEGIES,
   FIXED_TRADE_PIPS,
+  getStrategyComboLabel,
   type AssetSymbol,
   type BacktestReport,
+  type EnabledStrategiesConfig,
   type InstrumentPipSpec,
   type PaperAnalytics,
   type RiskProtectionState,
@@ -17,12 +20,15 @@ export interface BacktestPresetOverride {
   tp1Pips?: number;
   tp2Pips?: number;
   tp3Pips?: number;
+  enabledStrategies?: EnabledStrategiesConfig;
 }
 
 interface PerformanceAnalyticsProps {
   analytics: PaperAnalytics;
   selectedAsset: AssetSymbol;
   latestBacktests: Partial<Record<AssetSymbol, BacktestReport>>;
+  backtestHistory?: Partial<Record<AssetSymbol, BacktestReport[]>>;
+  enabledStrategies?: EnabledStrategiesConfig;
   riskProtection?: RiskProtectionState;
   pipSpecs?: Record<AssetSymbol, InstrumentPipSpec>;
   onRunBacktest: (symbol: AssetSymbol, tf: Timeframe, preset?: BacktestPresetOverride) => Promise<void>;
@@ -35,6 +41,8 @@ export function PerformanceAnalytics({
   analytics,
   selectedAsset,
   latestBacktests,
+  backtestHistory,
+  enabledStrategies,
   riskProtection,
   pipSpecs,
   onRunBacktest,
@@ -87,6 +95,9 @@ export function PerformanceAnalytics({
     riskProtection?.tp3Pips,
   ]);
 
+  const activeStrategies = enabledStrategies ?? DEFAULT_ENABLED_STRATEGIES;
+  const activeComboLabel = getStrategyComboLabel(activeStrategies);
+  const assetBtHistory = backtestHistory?.[selectedAsset] ?? [];
   const bt = latestBacktests[selectedAsset] || null;
   const xauPip = pipSpecs?.XAUUSD?.pipSize ?? 0.1;
   const xauPt = pipSpecs?.XAUUSD?.pointSize ?? 0.01;
@@ -122,6 +133,7 @@ export function PerformanceAnalytics({
         tp1Pips: tp1Num,
         tp2Pips: tp2Num,
         tp3Pips: tp3Num,
+        enabledStrategies: activeStrategies,
       });
     } finally {
       setRunningBt(false);
@@ -559,8 +571,13 @@ export function PerformanceAnalytics({
               <span className="font-semibold text-[#f0cf88]">
                 HISTORICAL WALK-FORWARD SIMULATION ({selectedAsset})
               </span>
-              <p className="text-[11px] text-slate-400">
-                Strictly causal bar-by-bar simulation (zero look-ahead, closed candles only, next-bar open execution, realistic spread &amp; slippage). Distinct from live paper balance.
+              <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                <span className="border border-[#d4a84f]/40 bg-[#0b111d] px-2 py-0.5 font-semibold text-[#f0cf88]">
+                  Active Strategy Combo: {activeComboLabel}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-slate-400">
+                Strictly causal bar-by-bar simulation (zero look-ahead, closed candles only, next-bar open execution, realistic spread &amp; slippage). Combinations are tracked separately and never mixed.
               </p>
             </div>
 
@@ -679,7 +696,10 @@ export function PerformanceAnalytics({
               </div>
 
               <div className="text-[11px] text-slate-400">
-                Config: {selectedAsset} · SL {bt.slPips}p (${(bt.slPips * bt.pipSize).toFixed(2)}) · TP1 {bt.tp1Pips}p ({btRr1}R) / TP2 {bt.tp2Pips}p ({btRr2}R) / TP3 {bt.tp3Pips}p ({btRr3}R) · Pip ${bt.pipSize.toFixed(2)} · Spread {formatPrice(bt.assumedSpread, bt.symbol)} · Slippage {formatPrice(bt.assumedSlippage, bt.symbol)} · Window {formatUtcTime(bt.startTime)} to {formatUtcTime(bt.endTime)}
+                <span className="font-semibold text-[#f0cf88]">
+                  Strategy Combination: {bt.strategyConfigLabel}
+                </span>{' '}
+                · Config: {selectedAsset} · SL {bt.slPips}p (${(bt.slPips * bt.pipSize).toFixed(2)}) · TP1 {bt.tp1Pips}p ({btRr1}R) / TP2 {bt.tp2Pips}p ({btRr2}R) / TP3 {bt.tp3Pips}p ({btRr3}R) · Pip ${bt.pipSize.toFixed(2)} · Spread {formatPrice(bt.assumedSpread, bt.symbol)} · Slippage {formatPrice(bt.assumedSlippage, bt.symbol)} · Window {formatUtcTime(bt.startTime)} to {formatUtcTime(bt.endTime)}
               </div>
 
               {/* Strategy-by-Strategy Backtest Table */}
@@ -720,6 +740,74 @@ export function PerformanceAnalytics({
                   </tbody>
                 </table>
               </div>
+
+              {assetBtHistory.length > 0 && (
+                <div className="border border-[#182336] bg-[#080d17] p-3">
+                  <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-200">
+                      Backtest History by Strategy Combination ({selectedAsset})
+                    </span>
+                    <span className="text-[10px] text-slate-400">
+                      Isolated per combination · {assetBtHistory.length} saved run{assetBtHistory.length === 1 ? '' : 's'}
+                    </span>
+                  </div>
+                  <div className="overflow-x-auto">
+                    <table className="w-full min-w-[740px] border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-b border-[#1c283d] text-[10px] uppercase tracking-wider text-slate-400">
+                          <th className="px-2.5 py-2">Strategy Combination</th>
+                          <th className="px-2.5 py-2">TF</th>
+                          <th className="px-2.5 py-2">SL / TP</th>
+                          <th className="px-2.5 py-2 text-right">Trades</th>
+                          <th className="px-2.5 py-2 text-right">Win %</th>
+                          <th className="px-2.5 py-2 text-right">TP1 / SL %</th>
+                          <th className="px-2.5 py-2 text-right">PF</th>
+                          <th className="px-2.5 py-2 text-right">Max DD %</th>
+                          <th className="px-2.5 py-2 text-right">Net P&amp;L</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-[#151e30]">
+                        {assetBtHistory.map((item) => {
+                          const isSelectedCombo = item.strategyConfigKey === bt.strategyConfigKey && item.timeframe === bt.timeframe;
+                          return (
+                            <tr
+                              key={item.id}
+                              className={isSelectedCombo ? 'bg-[#d4a84f]/10' : ''}
+                            >
+                              <td className="px-2.5 py-2 font-medium text-slate-200">
+                                <span>{item.strategyConfigLabel}</span>
+                                {isSelectedCombo && (
+                                  <span className="ml-2 border border-[#d4a84f]/40 bg-[#d4a84f]/15 px-1.5 py-0.5 text-[9px] uppercase text-[#f0cf88]">
+                                    Active View
+                                  </span>
+                                )}
+                              </td>
+                              <td className="font-mono-num px-2.5 py-2 uppercase text-slate-300">{item.timeframe}</td>
+                              <td className="font-mono-num px-2.5 py-2 text-slate-400">
+                                {item.slPips} / {item.tp1Pips}-{item.tp2Pips}-{item.tp3Pips}p
+                              </td>
+                              <td className="font-mono-num px-2.5 py-2 text-right text-slate-300">{item.totalTrades}</td>
+                              <td className="font-mono-num px-2.5 py-2 text-right text-slate-300">{item.winRatePct.toFixed(1)}%</td>
+                              <td className="font-mono-num px-2.5 py-2 text-right text-slate-300">
+                                {item.tp1HitRatePct.toFixed(1)}% / {item.slHitRatePct.toFixed(1)}%
+                              </td>
+                              <td className="font-mono-num px-2.5 py-2 text-right text-slate-300">{item.profitFactor.toFixed(2)}</td>
+                              <td className="font-mono-num px-2.5 py-2 text-right text-rose-400">{item.maxDrawdownPct.toFixed(2)}%</td>
+                              <td
+                                className={`font-mono-num px-2.5 py-2 text-right font-semibold ${
+                                  item.netPnlUsd >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                                }`}
+                              >
+                                {formatUsd(item.netPnlUsd, true)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
             </>
           )}
         </div>

@@ -1,14 +1,22 @@
 import {
+  DEFAULT_ENABLED_STRATEGIES,
   FIXED_TRADE_PIPS,
   PAPER_EXECUTION_TIMEFRAME,
+  STRATEGY_DISPLAY_NAMES,
+  STRATEGY_WEIGHTS,
+  getAvailableStrategyWeight,
+  getEnabledStrategyIds,
+  validateEnabledStrategiesInput,
   type AssetSymbol,
   type Candle,
   type ConfluenceSignal,
   type Direction,
+  type EnabledStrategiesConfig,
   type HypotheticalEntryPlan,
   type ProviderStatus,
   type ResearchPresetConfig,
   type RiskProtectionState,
+  type StrategyId,
   type StrategyOutput,
   type Timeframe,
   type TimeframeMatrixCell,
@@ -33,9 +41,39 @@ export interface EvaluateConfluenceParams {
   slippage?: number;
   riskProtection?: RiskProtectionState;
   researchPreset?: ResearchPresetConfig;
+  enabledStrategies?: EnabledStrategiesConfig;
   lastEmittedSignalBarTime?: number | null;
   referenceNowMs?: number | null;
   mtfCellCache?: Map<string, TimeframeMatrixCell>;
+}
+
+function buildDisabledStrategyOutput(
+  id: StrategyId,
+  timeframe: Timeframe,
+  signalTimestamp: number
+): StrategyOutput {
+  return {
+    id,
+    name: STRATEGY_DISPLAY_NAMES[id],
+    enabled: false,
+    direction: 'NEUTRAL',
+    finalDirection: 'NEUTRAL',
+    confirmed: false,
+    confirmedDirection: 'NONE',
+    weight: STRATEGY_WEIGHTS[id],
+    scoreContribution: 0,
+    evidence: ['Strategy disabled in Dynamic Strategy Control — excluded from confluence and gates.'],
+    bullishEvidence: [],
+    bearishEvidence: [],
+    historicalEvidence: [],
+    currentCandleEvidence: [],
+    unconfirmedConditions: [],
+    dataQuality: 'GOOD',
+    explanation: 'DISABLED in Dynamic Strategy Control — excluded from active analysis, scoring, and paper signal validation.',
+    timeframe,
+    signalTimestamp,
+    metrics: { disabled: true },
+  };
 }
 
 function buildHypotheticalEntryPlan(params: {
@@ -139,6 +177,17 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     mtfCellCache,
   } = params;
 
+  const validatedCfg = params.enabledStrategies
+    ? validateEnabledStrategiesInput(params.enabledStrategies)
+    : null;
+  const enabledStrategies: EnabledStrategiesConfig =
+    validatedCfg && validatedCfg.ok ? validatedCfg.config : { ...DEFAULT_ENABLED_STRATEGIES };
+
+  const enabledIds = getEnabledStrategyIds(enabledStrategies);
+  const enabledStrategyNames = enabledIds.map((id) => STRATEGY_DISPLAY_NAMES[id]);
+  const activeStrategyCount = enabledIds.length;
+  const availableScore = getAvailableStrategyWeight(enabledStrategies);
+
   const spread =
     typeof params.spread === 'number' && Number.isFinite(params.spread) && params.spread >= 0
       ? params.spread
@@ -153,43 +202,56 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     tp3Pips: riskProtection?.tp3Pips ?? config.defaultTp3Pips,
   };
 
-  // Analyze all 7 timeframes first
+  // Analyze all 7 timeframes using ONLY enabled strategies
   const mtf = analyzeMultiTimeframe(
     symbol,
     closedCandlesByTf,
     primaryTimeframe,
     mtfCellCache,
-    referenceNowMs
+    referenceNowMs,
+    enabledStrategies
   );
 
-  // Strictly evaluate the 3 core strategies on closed candles of primary execution TF (5m)
+  // Evaluate strictly enabled strategies on closed candles of 5m execution TF
   const rawExecCandles = closedCandlesByTf[primaryTimeframe] || [];
   const execCandles = rawExecCandles.filter((c) => c.isClosed);
+  const fallbackTs = execCandles[execCandles.length - 1]?.time ?? Date.now();
 
-  const smc = analyzeSmcStructure(execCandles, primaryTimeframe);
-  const obFvg = analyzeObAndFvg(execCandles, primaryTimeframe);
-  const rsiDiv = analyzeRsiDivergence(execCandles, primaryTimeframe);
+  const smc = enabledStrategies.smc_structure
+    ? analyzeSmcStructure(execCandles, primaryTimeframe)
+    : null;
+  const smcOut =
+    smc?.output ?? buildDisabledStrategyOutput('smc_structure', primaryTimeframe, fallbackTs);
 
-  const allStrategies: StrategyOutput[] = [smc.output, obFvg, rsiDiv];
+  const obOut = enabledStrategies.ob_fvg
+    ? analyzeObAndFvg(execCandles, primaryTimeframe)
+    : buildDisabledStrategyOutput('ob_fvg', primaryTimeframe, fallbackTs);
 
-  // Determine dominant candidate direction from the 3 core strategies + 7-TF context
+  const rsiOut = enabledStrategies.rsi_divergence
+    ? analyzeRsiDivergence(execCandles, primaryTimeframe)
+    : buildDisabledStrategyOutput('rsi_divergence', primaryTimeframe, fallbackTs);
+
+  const allStrategies: StrategyOutput[] = [smcOut, obOut, rsiOut];
+  const activeStrategies = allStrategies.filter((s) => s.enabled);
+
+  // Determine dominant candidate direction strictly from ENABLED strategies + MTF context
   let bullWeight = 0;
   let bearWeight = 0;
 
-  if (mtf.htfBias === 'BULLISH') bullWeight += 16;
-  else if (mtf.htfBias === 'BEARISH') bearWeight += 16;
-  if (mtf.mtfSetup === 'BULLISH') bullWeight += 12;
-  else if (mtf.mtfSetup === 'BEARISH') bearWeight += 12;
-  if (mtf.ltfTrigger === 'BULLISH') bullWeight += 8;
-  else if (mtf.ltfTrigger === 'BEARISH') bearWeight += 8;
-  if (mtf.supplementary1m === 'BULLISH') bullWeight += 4;
-  else if (mtf.supplementary1m === 'BEARISH') bearWeight += 4;
+  if (mtf.htfBias === 'BULLISH') bullWeight += 12;
+  else if (mtf.htfBias === 'BEARISH') bearWeight += 12;
+  if (mtf.mtfSetup === 'BULLISH') bullWeight += 9;
+  else if (mtf.mtfSetup === 'BEARISH') bearWeight += 9;
+  if (mtf.ltfTrigger === 'BULLISH') bullWeight += 6;
+  else if (mtf.ltfTrigger === 'BEARISH') bearWeight += 6;
+  if (mtf.supplementary1m === 'BULLISH') bullWeight += 3;
+  else if (mtf.supplementary1m === 'BEARISH') bearWeight += 3;
 
   let confirmedBullStrats = 0;
   let confirmedBearStrats = 0;
   let dirBullStrats = 0;
   let dirBearStrats = 0;
-  for (const s of allStrategies) {
+  for (const s of activeStrategies) {
     const mult = s.confirmed ? 1.0 : 0.4;
     if (s.finalDirection === 'BULLISH') {
       dirBullStrats += 1;
@@ -202,10 +264,11 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     }
   }
 
+  const minCandidateWeight = Math.min(24, availableScore * 0.35);
   let candidateDirection: Direction = 'NEUTRAL';
-  if (bullWeight > bearWeight + 8 && bullWeight >= 28) {
+  if (bullWeight > bearWeight + 5 && bullWeight >= minCandidateWeight) {
     candidateDirection = 'BULLISH';
-  } else if (bearWeight > bullWeight + 8 && bearWeight >= 28) {
+  } else if (bearWeight > bullWeight + 5 && bearWeight >= minCandidateWeight) {
     candidateDirection = 'BEARISH';
   }
 
@@ -213,35 +276,31 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     (confirmedBullStrats >= 1 && confirmedBearStrats >= 1) ||
     (dirBullStrats >= 1 && dirBearStrats >= 1);
 
-  // Transparent 0-100 alignment score (strictly NOT win probability)
-  let rawScore = 0;
+  // Dynamic scoring strictly over ENABLED strategies (never inflated or distorted by disabled ones)
+  let rawEarned = 0;
   let alignedConfirmedCount = 0;
   if (candidateDirection === 'BULLISH' || candidateDirection === 'BEARISH') {
-    for (const s of allStrategies) {
+    for (const s of activeStrategies) {
       if (s.finalDirection === candidateDirection) {
-        rawScore += s.scoreContribution;
+        rawEarned += s.scoreContribution;
         if (s.confirmed) alignedConfirmedCount += 1;
       } else if (s.finalDirection !== 'NEUTRAL' && s.finalDirection !== 'MIXED' && s.confirmed) {
-        rawScore -= Math.round(s.weight * 0.45);
+        rawEarned -= Math.round(s.weight * 0.45);
       }
     }
-    // Add compact MTF alignment contribution
-    if (mtf.htfBias === candidateDirection) rawScore += 6;
-    if (mtf.mtfSetup === candidateDirection) rawScore += 4;
-    if (mtf.ltfTrigger === candidateDirection) rawScore += 4;
-    if (mtf.supplementary1m === candidateDirection) rawScore += 2;
-    if (mtf.hasTimeframeConflict) rawScore -= 18;
   }
 
-  // Normalize score cleanly to 0..100 (weights sum 36+34+30=100, +16 MTF bonuses -> clamped)
-  const confluenceScore = Math.max(0, Math.min(100, Math.round(rawScore)));
+  const earnedScore = Math.max(0, Math.min(availableScore, Math.round(rawEarned)));
+  const confirmationPct =
+    availableScore > 0 ? Math.max(0, Math.min(100, Math.round((earnedScore / availableScore) * 100))) : 0;
+  const confluenceScore = confirmationPct;
 
   let entryZoneHint: { low: number; high: number } | null = null;
-  if (obFvg.direction === candidateDirection) {
-    const ob = obFvg.zones?.orderBlocks?.find((o) =>
+  if (obOut.enabled && obOut.direction === candidateDirection) {
+    const ob = obOut.zones?.orderBlocks?.find((o) =>
       candidateDirection === 'BULLISH' ? o.type === 'BULLISH_OB' : o.type === 'BEARISH_OB'
     );
-    const fvg = obFvg.zones?.fvgs?.find((f) =>
+    const fvg = obOut.zones?.fvgs?.find((f) =>
       candidateDirection === 'BULLISH' ? f.type === 'BULLISH_FVG' : f.type === 'BEARISH_FVG'
     );
     const z = ob || fvg;
@@ -251,7 +310,7 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
   const lastClose = execCandles[execCandles.length - 1]?.close ?? 0;
   const maxRiskUsd = riskProtection?.maxRiskPerTradeUsd ?? config.paperMaxRiskUsd;
   const entryPlan =
-    candidateDirection !== 'NEUTRAL' && lastClose > 0
+    (candidateDirection === 'BULLISH' || candidateDirection === 'BEARISH') && lastClose > 0
       ? buildHypotheticalEntryPlan({
           symbol,
           side: candidateDirection === 'BULLISH' ? 'BUY' : 'SELL',
@@ -270,15 +329,21 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
   return validateSignalGates({
     symbol,
     primaryTimeframe,
+    enabledStrategies,
+    activeStrategyCount,
+    availableScore,
+    earnedScore,
+    confirmationPct,
+    enabledStrategyNames,
     candidateDirection,
     confluenceScore,
     alignedConfirmedCount,
     strategyConflict,
     strategies: allStrategies,
-    smcRegime: smc.regime,
-    smcStrategy: smc.output,
-    obStrategy: obFvg,
-    rsiStrategy: rsiDiv,
+    smcRegime: smc?.regime ?? 'CONSOLIDATION',
+    smcStrategy: smcOut,
+    obStrategy: obOut,
+    rsiStrategy: rsiOut,
     mtf,
     providerStatus,
     riskProtection,
