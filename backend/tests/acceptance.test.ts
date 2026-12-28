@@ -159,12 +159,16 @@ function makeConfirmedBuySignal(
     id: 'smc_structure' as const,
     name: 'SMC Market Structure',
     direction: 'BULLISH' as const,
+    finalDirection: 'BULLISH' as const,
     confirmed: true,
+    confirmedDirection: 'BULLISH' as const,
     weight: 36,
     scoreContribution: 36,
     evidence: ['Bullish BOS confirmed on closed 5m candle'],
-    bullishEvidence: ['Bullish BOS confirmed', 'Higher High & Higher Low sequence'],
+    bullishEvidence: ['Bullish BOS confirmed'],
     bearishEvidence: [],
+    historicalEvidence: ['Historical Higher High & Higher Low sequence'],
+    currentCandleEvidence: ['Closed 5m candle held Bullish BOS'],
     unconfirmedConditions: [],
     dataQuality: 'GOOD' as const,
     explanation: 'Bullish market structure confirmed after 5m candle closure.',
@@ -179,6 +183,15 @@ function makeConfirmedBuySignal(
     signalStatus: 'BUY',
     statusLabel: 'CONFIRMED BUY (5M PAPER)',
     reasonForSignal: '5M BUY setup confirmed across SMC, OB/FVG, and RSI(14) Divergence.',
+    whyNoTrade: {
+      blocked: false,
+      decision: 'BUY',
+      headline: 'BUY setup verified — all 3 strategies & 7-TF confirmation gates passed',
+      reasons: ['All 3 strategies confirmed in aligned BULLISH direction.'],
+      missingConfirmations: [],
+      conflicts: [],
+      historicalVsCurrentNote: 'Historical context separated cleanly from active closed-candle triggers.',
+    },
     strategyConfirmationSummary: '3/3 Strategies Confirmed (SMC + OB/FVG + RSI(14) Divergence)',
     alternativeConfirmationEvidence: null,
     confluenceScore: 86,
@@ -278,11 +291,16 @@ test('3. Strictly 3 institutional strategies (SMC, OB/FVG, RSI(14) Divergence) c
   assert.equal(s3.id, 'rsi_divergence');
   assert.equal(s3.name, 'RSI(14) DIVERGENCE');
   for (const s of three) {
-    assert.ok(['BULLISH', 'BEARISH', 'NEUTRAL'].includes(s.direction));
+    assert.ok(['BULLISH', 'BEARISH', 'MIXED', 'NEUTRAL'].includes(s.finalDirection));
+    assert.equal(s.direction, s.finalDirection);
+    assert.ok(['BULLISH', 'BEARISH', 'NONE'].includes(s.confirmedDirection));
+    if (!s.confirmed) assert.equal(s.confirmedDirection, 'NONE');
     assert.ok(typeof s.confirmed === 'boolean');
     assert.ok(s.weight > 0);
     assert.ok(Array.isArray(s.bullishEvidence));
     assert.ok(Array.isArray(s.bearishEvidence));
+    assert.ok(Array.isArray(s.historicalEvidence));
+    assert.ok(Array.isArray(s.currentCandleEvidence));
     assert.ok(Array.isArray(s.unconfirmedConditions));
     assert.ok(['GOOD', 'LIMITED', 'STALE', 'MISSING'].includes(s.dataQuality));
     assert.ok(s.explanation.length > 10);
@@ -292,6 +310,53 @@ test('3. Strictly 3 institutional strategies (SMC, OB/FVG, RSI(14) Divergence) c
 
   assert.equal(getMarketSessionLabel(Date.UTC(2026, 0, 15, 11, 30)), 'LONDON_SESSION');
   assert.equal(getMarketSessionLabel(Date.UTC(2026, 6, 15, 11, 30)), 'NY_AM_KILLZONE');
+});
+
+test('3C. Strategy Conflict Separation: Historical vs Current Evidence, MIXED conflict resolution, strict 3/3 gates & WHY NO TRADE diagnostics', () => {
+  const baseTime = Date.UTC(2026, 10, 1, 0, 0, 0);
+
+  // Bull trend that suddenly breaks down via Bearish CHoCH: historical swings belong in historicalEvidence, NOT active bullishEvidence
+  const chochSeries = [
+    ...Array.from({ length: 18 }, (_, i) => 3600 + (i % 4 < 3 ? 4 : -2.5)),
+    3618, 3624, 3630, 3626, 3620, 3616, // swing low HL ~3616
+    3622, 3632, 3642, 3637, 3631, // swing high HH ~3642
+    3620, 3609, 3602, // sharp closed break below HL -> Bearish CHoCH
+  ];
+  const smcChoch = analyzeSmcStructure(closesToCandles(chochSeries, 'XAUUSD', '5m', baseTime), '5m');
+  assert.equal(smcChoch.output.finalDirection, 'BEARISH');
+  assert.equal(smcChoch.output.confirmedDirection, 'BEARISH');
+  assert.equal(smcChoch.output.bullishEvidence.length, 0);
+  assert.ok(smcChoch.output.historicalEvidence.length > 0);
+  assert.ok(smcChoch.output.currentCandleEvidence.length > 0);
+
+  // Aligned 7-TF bull trend where OB/FVG or RSI Divergence is unconfirmed -> MUST show WAITING + WHY NO TRADE (never BUY!)
+  const makeBull = (tf: Timeframe) => makeSyntheticCandles('XAUUSD', tf, 90, 3600, baseTime, 'bull_trend');
+  const alignedTf: Record<Timeframe, Candle[]> = {
+    '1d': makeBull('1d'),
+    '4h': makeBull('4h'),
+    '1h': makeBull('1h'),
+    '30m': makeBull('30m'),
+    '15m': makeBull('15m'),
+    '5m': makeBull('5m'),
+    '1m': makeBull('1m'),
+  };
+  const waitSig = evaluateConfluence({
+    symbol: 'XAUUSD',
+    closedCandlesByTf: alignedTf,
+    primaryTimeframe: '5m',
+    providerStatus: makeLiveProviderStatus('XAUUSD', true),
+    accountBalanceUsd: 100_000,
+    spread: 0.35,
+  });
+  assert.equal(waitSig.whyNoTrade.blocked, true);
+  if (waitSig.strategies.some((s) => !s.confirmed)) {
+    assert.ok(['WAITING', 'CONFLICT'].includes(waitSig.signalStatus));
+    assert.equal(waitSig.action, 'WAITING');
+    assert.equal(waitSig.entryPrice, null);
+    assert.ok(waitSig.whyNoTrade.reasons.length > 0);
+    assert.ok(waitSig.whyNoTrade.missingConfirmations.length > 0);
+    assert.match(waitSig.whyNoTrade.historicalVsCurrentNote, /never trigger a BUY or SELL/i);
+  }
 });
 
 test('3B. RSI(14) Divergence detects all 4 divergence types (Regular/Hidden Bullish & Bearish), detects invalidation, & blocks OB/OS-only signals', () => {

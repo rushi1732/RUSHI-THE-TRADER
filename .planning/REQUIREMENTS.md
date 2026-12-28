@@ -47,6 +47,7 @@
 | MTF-01, MTF-02, MTF-03, UI-02 | Phase 7 | Complete |
 | STRAT3-01, MTF7-01, PAPER5M-01, PRESET-01, UI3-01 | Phase 8 | Complete |
 | RSI3-01, RSI3-02, RSI3-03 | Phase 9 | Complete |
+| CONF2-01, CONF2-02, CONF2-03 | Phase 10 | Complete |
 
 ### Phase 6: Fixed SL & Multi-Target Engine Requirements
 - [x] **PIP-01**: Hard 150-pip maximum SL ceiling (`<= 150p` / `1R`, never exceeding 150p) with `2R / 3R / 4R` multi-targets (up to `300 / 450 / 600` pips) across signal engine, paper trades, and backtester.
@@ -75,6 +76,11 @@
 - [x] **RSI3-02**: Implement closed-candle non-repainting `rsiDivergence.ts` (Period `14`, Close) across all 7 timeframes detecting Regular Bullish/Bearish, Hidden Bullish/Bearish, price & RSI swings, invalidation, and `70/50/30` references without OB/OS-only entries.
 - [x] **RSI3-03**: Update `StrategyGrid.tsx` card 3 to `RSI(14) DIVERGENCE` (RSI value, Bull/Bear & Regular/Hidden status, Price & RSI swing points, Confirmation, Timeframe Evidence, Latest Update) and update `MultiTimeframeTable.tsx` & 3-strategy backtester table.
 
+### Phase 10: Strategy Direction Conflict Resolution & WHY NO TRADE? Diagnostics
+- [x] **CONF2-01**: Separate `finalDirection`, `confirmedDirection`, `historicalEvidence`, `currentCandleEvidence`, `bullishEvidence`, and `bearishEvidence` on `StrategyOutput` and render cleanly in every card of `StrategyGrid.tsx`.
+- [x] **CONF2-02**: Detect conflicting bullish/bearish evidence inside `smcStructure.ts`, `obFvg.ts`, and `rsiDivergence.ts`, marking unresolved states `MIXED` (`confirmed: false`, `confirmedDirection: NONE`), while never treating historical swings/zones as current trade signals.
+- [x] **CONF2-03**: Enforce strict 3/3 confirmation gates (`WAITING` if any required strategy unconfirmed, `CONFLICT` if HTF and 5M or strategies oppose), generate `whyNoTrade` report in `signalValidator.ts`, and render `<WhyNoTradePanel />` (`WHY NO TRADE?`).
+
 ---
 *Requirements defined: 2026-12-03*
-*Last updated: 2026-12-28 after Phase 9 verification*
+*Last updated: 2026-12-28 after Phase 10 verification*

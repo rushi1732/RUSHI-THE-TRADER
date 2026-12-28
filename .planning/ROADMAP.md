@@ -13,6 +13,7 @@
 | 7. All-7-Timeframe (1D–1M) 8-Strategy Consensus & SL Reduction | 1/1 | Complete | 2026-12-12 |
 | 8. Three-Strategy Institutional Matrix, 7-TF Table & 5M Paper Engine | 1/1 | Complete | 2026-12-27 |
 | 9. Strategy Replacement: RSI(14) DIVERGENCE | 1/1 | Complete | 2026-12-28 |
+| 10. Strategy Conflict Resolution & WHY NO TRADE? Panel | 1/1 | Complete | 2026-12-28 |
 
 ### Phase 6: Fixed SL (150 Pips) & Multi-Target (300/450/600 Pips) Engine
 **Goal**: Enforce fixed 150-pip SL (1R) and 300/450/600-pip TP1/TP2/TP3 (2R/3R/4R) with instrument-specific pip definitions, structural SL compatibility validation, daily loss & drawdown caps, enhanced chart overlays, and TP1/TP2/TP3/SL backtest hit rates.
@@ -52,3 +53,12 @@
   1. Zero active references to `liquidity_sweeps`, `Liquidity Sweeps`, `Turtle Soup`, `BSL`/`SSL` pools, or failed-breakout sweeps remain in source code or UI.
   2. `RSI(14) DIVERGENCE` computes independently across all 7 timeframes on closed candles (Period `14`, Source `Close`), detecting Regular Bullish, Regular Bearish, Hidden Bullish, Hidden Bearish, price & RSI swings, invalidation, and blocking OB/OS-only (`70`/`30`) signals.
   3. Three Institutional Strategy Matrix renders strictly `SMC Market Structure`, `Order Blocks & FVG`, and `RSI(14) DIVERGENCE`, with Multi-Timeframe Table displaying per-TF `RSI(14) Divergence` and passing full automated tests & live Playwright audit.
+
+### Phase 10: Strategy Direction Conflict Resolution & WHY NO TRADE? Diagnostics
+**Goal**: Eliminate ambiguity between historical and current candle evidence across all 3 strategies, expose `MIXED` states on unresolved intra-strategy conflicts, enforce strict 3/3 confirmation and HTF-vs-5M `CONFLICT` gates, and add a dedicated `WHY NO TRADE?` UI panel.
+**Depends on**: Phase 9
+**Requirements**: CONF2-01, CONF2-02, CONF2-03
+**Success Criteria**:
+  1. Every strategy outputs and renders separated `Final Direction`, `Confirmed Direction`, `Current Candle Evidence`, `Historical Evidence`, `Bullish Evidence`, and `Bearish Evidence`.
+  2. Unresolved conflicting evidence inside a strategy yields `MIXED` (`confirmedDirection: NONE`); historical swings/zones never trigger false `BUY`/`SELL` signals.
+  3. Dedicated `WHY NO TRADE?` section surfaces consolidated decision (`BUY | SELL | WAITING | CONFLICT`), blocking conditions, unconfirmed modules, and HTF-vs-5M conflicts, passing `typecheck`, `build`, `10/10` tests, and live Playwright verification.

@@ -43,12 +43,16 @@ export function analyzeSmcStructure(
         id: 'smc_structure',
         name: 'SMC Market Structure',
         direction: 'NEUTRAL',
+        finalDirection: 'NEUTRAL',
         confirmed: false,
+        confirmedDirection: 'NONE',
         weight,
         scoreContribution: 0,
         evidence: ['No closed candles available for SMC Market Structure analysis'],
         bullishEvidence: [],
         bearishEvidence: [],
+        historicalEvidence: [],
+        currentCandleEvidence: ['No closed candle available'],
         unconfirmedConditions: ['No closed candle data available'],
         dataQuality: 'MISSING',
         explanation: 'Waiting for closed candle history before evaluating swing structure, BOS, and CHoCH.',
@@ -84,12 +88,16 @@ export function analyzeSmcStructure(
         id: 'smc_structure',
         name: 'SMC Market Structure',
         direction: 'NEUTRAL',
+        finalDirection: 'NEUTRAL',
         confirmed: false,
+        confirmedDirection: 'NONE',
         weight,
         scoreContribution: 0,
         evidence: [`Limited history (${candles.length}/25 closed candles) for swing structure confirmation`],
         bullishEvidence: [],
         bearishEvidence: [],
+        historicalEvidence: [`Only ${candles.length} closed bars available in history`],
+        currentCandleEvidence: [`Latest closed bar close=${roundPrice(lastCandle.close)}`],
         unconfirmedConditions: [`Requires at least 25 closed candles (have ${candles.length})`],
         dataQuality: 'LIMITED',
         explanation: 'Additional closed candles are required to confirm HH/HL/LH/LL swings without repainting.',
@@ -236,31 +244,29 @@ export function analyzeSmcStructure(
 
   const bullishEvidence: string[] = [];
   const bearishEvidence: string[] = [];
+  const historicalEvidence: string[] = [];
+  const currentCandleEvidence: string[] = [];
   const unconfirmedConditions: string[] = [];
 
-  if (hh) bullishEvidence.push(`Higher High (HH) confirmed at ${roundPrice(lastSH!.price)}`);
-  if (hl) bullishEvidence.push(`Higher Low (HL) confirmed at ${roundPrice(lastSL!.price)}`);
-  if (bosDirection === 'BULLISH' && bosPrice !== null) {
-    bullishEvidence.push(`Closed-candle Bullish BOS above ${roundPrice(bosPrice)}`);
+  if (lastSH) {
+    historicalEvidence.push(`Historical Swing High ${roundPrice(lastSH.price)} (${lastHighLabel ?? 'SH'})`);
   }
-  if (chochDirection === 'BULLISH' && chochPrice !== null) {
-    bullishEvidence.push(`Closed-candle Bullish CHoCH above ${roundPrice(chochPrice)}`);
+  if (lastSL) {
+    historicalEvidence.push(`Historical Swing Low ${roundPrice(lastSL.price)} (${lastLowLabel ?? 'SL'})`);
   }
-  if (e20 > e50 && lastCandle.close > e50) {
-    bullishEvidence.push(`Trend context bullish (close ${roundPrice(lastCandle.close)} > EMA50 ${roundPrice(e50)})`);
+  if (e20 > e50) {
+    historicalEvidence.push(`Historical EMA20 (${roundPrice(e20)}) > EMA50 (${roundPrice(e50)}) baseline`);
+  } else if (e20 < e50) {
+    historicalEvidence.push(`Historical EMA20 (${roundPrice(e20)}) < EMA50 (${roundPrice(e50)}) baseline`);
   }
 
-  if (lh) bearishEvidence.push(`Lower High (LH) confirmed at ${roundPrice(lastSH!.price)}`);
-  if (ll) bearishEvidence.push(`Lower Low (LL) confirmed at ${roundPrice(lastSL!.price)}`);
-  if (bosDirection === 'BEARISH' && bosPrice !== null) {
-    bearishEvidence.push(`Closed-candle Bearish BOS below ${roundPrice(bosPrice)}`);
-  }
-  if (chochDirection === 'BEARISH' && chochPrice !== null) {
-    bearishEvidence.push(`Closed-candle Bearish CHoCH below ${roundPrice(chochPrice)}`);
-  }
-  if (e20 < e50 && lastCandle.close < e50) {
-    bearishEvidence.push(`Trend context bearish (close ${roundPrice(lastCandle.close)} < EMA50 ${roundPrice(e50)})`);
-  }
+  const lastIsBullBar = lastCandle.close > lastCandle.open;
+  const lastIsBearBar = lastCandle.close < lastCandle.open;
+  currentCandleEvidence.push(
+    `Latest closed bar (${roundPrice(lastCandle.open)} -> ${roundPrice(lastCandle.close)}, ${
+      lastIsBullBar ? 'Bullish close' : lastIsBearBar ? 'Bearish close' : 'Doji close'
+    })`
+  );
 
   let direction: Direction = 'NEUTRAL';
   let regime: MarketStructureRegime = 'CONSOLIDATION';
@@ -268,72 +274,122 @@ export function analyzeSmcStructure(
   let bosChochLabel = 'NONE';
   let explanation = '';
 
-  if (chochDirection === 'BULLISH' && bosDirection !== 'BEARISH') {
+  const opposingBosChoch =
+    (bosDirection === 'BULLISH' && chochDirection === 'BEARISH') ||
+    (bosDirection === 'BEARISH' && chochDirection === 'BULLISH');
+
+  if (opposingBosChoch) {
+    direction = 'MIXED';
+    regime = 'CONSOLIDATION';
+    confirmed = false;
+    bosChochLabel = 'CONFLICTING BOS/CHoCH';
+    bullishEvidence.push('Closed-candle bullish structure break detected');
+    bearishEvidence.push('Closed-candle bearish structure break also detected in lookback window');
+    currentCandleEvidence.push('Opposing structural breaks remain unresolved on current close');
+    unconfirmedConditions.push('Conflicting bullish and bearish structure breaks — resolve cleanly before entry');
+    explanation = `Conflicting bullish and bearish structure breaks exist (${swingSequence}). Showing MIXED until closed-candle structure resolves one side.`;
+  } else if (chochDirection === 'BULLISH' && bosDirection !== 'BEARISH') {
     direction = 'BULLISH';
     regime = 'BULLISH_CHOCH';
     confirmed = true;
     bosChochLabel = `BULL CHoCH @ ${roundPrice(chochPrice!)}`;
-    explanation = `Closed candle broke above prior swing high ${roundPrice(chochPrice!)} following bearish structure, signalling a potential Bullish Change of Character (${swingSequence}).`;
+    bullishEvidence.push(`Closed-candle Bullish CHoCH above ${roundPrice(chochPrice!)}`);
+    currentCandleEvidence.push(`Current close (${roundPrice(lastCandle.close)}) confirms Bullish CHoCH reversal above prior LH`);
+    explanation = `Closed candle broke above prior swing high ${roundPrice(chochPrice!)} following bearish structure (${swingSequence}), confirming a Bullish Change of Character.`;
   } else if (chochDirection === 'BEARISH' && bosDirection !== 'BULLISH') {
     direction = 'BEARISH';
     regime = 'BEARISH_CHOCH';
     confirmed = true;
     bosChochLabel = `BEAR CHoCH @ ${roundPrice(chochPrice!)}`;
-    explanation = `Closed candle broke below prior swing low ${roundPrice(chochPrice!)} following bullish structure, signalling a potential Bearish Change of Character (${swingSequence}).`;
+    bearishEvidence.push(`Closed-candle Bearish CHoCH below ${roundPrice(chochPrice!)}`);
+    currentCandleEvidence.push(`Current close (${roundPrice(lastCandle.close)}) confirms Bearish CHoCH reversal below prior HL`);
+    explanation = `Closed candle broke below prior swing low ${roundPrice(chochPrice!)} following bullish structure (${swingSequence}), confirming a Bearish Change of Character.`;
   } else if (bosDirection === 'BULLISH' && !isConsolidating) {
     direction = 'BULLISH';
     regime = 'BULLISH_TREND';
     confirmed = true;
     bosChochLabel = `BULL BOS @ ${roundPrice(bosPrice!)}`;
+    bullishEvidence.push(`Closed-candle Bullish BOS above ${roundPrice(bosPrice!)}`);
+    if (hh) bullishEvidence.push(`Higher High sequence intact (${swingSequence})`);
+    currentCandleEvidence.push(`Current close (${roundPrice(lastCandle.close)}) holds Bullish BOS expansion above ${roundPrice(bosPrice!)}`);
     explanation = `Bullish Break of Structure confirmed on closed candle above ${roundPrice(bosPrice!)} with upward trend alignment (${swingSequence}).`;
   } else if (bosDirection === 'BEARISH' && !isConsolidating) {
     direction = 'BEARISH';
     regime = 'BEARISH_TREND';
     confirmed = true;
     bosChochLabel = `BEAR BOS @ ${roundPrice(bosPrice!)}`;
+    bearishEvidence.push(`Closed-candle Bearish BOS below ${roundPrice(bosPrice!)}`);
+    if (ll) bearishEvidence.push(`Lower Low sequence intact (${swingSequence})`);
+    currentCandleEvidence.push(`Current close (${roundPrice(lastCandle.close)}) holds Bearish BOS expansion below ${roundPrice(bosPrice!)}`);
     explanation = `Bearish Break of Structure confirmed on closed candle below ${roundPrice(bosPrice!)} with downward trend alignment (${swingSequence}).`;
   } else if (hh && hl && !isConsolidating) {
-    direction = 'BULLISH';
+    const conflictsWithEmaOrClose = e20 < e50 || lastIsBearBar;
+    direction = conflictsWithEmaOrClose ? 'MIXED' : 'BULLISH';
     regime = 'BULLISH_TREND';
-    confirmed = lastCandle.close > (lastSL?.price ?? 0);
+    confirmed = !conflictsWithEmaOrClose && lastCandle.close > (lastSL?.price ?? 0);
     bosChochLabel = 'TREND HH/HL';
-    explanation = `Higher High + Higher Low uptrend intact (${swingSequence}). Awaiting fresh BOS above ${lastSH ? roundPrice(lastSH.price) : 'swing high'} for expansion confirmation.`;
-    if (!confirmed) unconfirmedConditions.push('Price below confirmed Higher Low swing');
-    else unconfirmedConditions.push('No fresh BOS candle break in the last 16 closed bars');
+    if (conflictsWithEmaOrClose) {
+      bullishEvidence.push(`Prior HH + HL swing sequence (${swingSequence})`);
+      if (e20 < e50) bearishEvidence.push(`EMA20 (${roundPrice(e20)}) remains below EMA50 (${roundPrice(e50)})`);
+      if (lastIsBearBar) bearishEvidence.push(`Current closed bar printed bearish (${roundPrice(lastCandle.close)})`);
+      currentCandleEvidence.push('Historical HH/HL swings conflict with bearish close/EMA without fresh BOS');
+      unconfirmedConditions.push('Unresolved conflict between historical HH/HL swings and current bearish pressure');
+      explanation = `Historical swings show HH/HL (${swingSequence}), but current close/EMA conflicts without a fresh Bullish BOS — marked MIXED.`;
+    } else {
+      bullishEvidence.push(`Higher High + Higher Low uptrend intact (${swingSequence})`);
+      currentCandleEvidence.push(`Holding above HL ${lastSL ? roundPrice(lastSL.price) : ''}; awaiting fresh Bullish BOS`);
+      unconfirmedConditions.push('No fresh BOS candle break in the last 16 closed bars');
+      explanation = `Higher High + Higher Low uptrend intact (${swingSequence}). Awaiting fresh BOS above ${lastSH ? roundPrice(lastSH.price) : 'swing high'} for expansion confirmation.`;
+    }
   } else if (lh && ll && !isConsolidating) {
-    direction = 'BEARISH';
+    const conflictsWithEmaOrClose = e20 > e50 || lastIsBullBar;
+    direction = conflictsWithEmaOrClose ? 'MIXED' : 'BEARISH';
     regime = 'BEARISH_TREND';
-    confirmed = lastCandle.close < (lastSH?.price ?? Infinity);
+    confirmed = !conflictsWithEmaOrClose && lastCandle.close < (lastSH?.price ?? Infinity);
     bosChochLabel = 'TREND LH/LL';
-    explanation = `Lower High + Lower Low downtrend intact (${swingSequence}). Awaiting fresh BOS below ${lastSL ? roundPrice(lastSL.price) : 'swing low'} for expansion confirmation.`;
-    if (!confirmed) unconfirmedConditions.push('Price above confirmed Lower High swing');
-    else unconfirmedConditions.push('No fresh BOS candle break in the last 16 closed bars');
+    if (conflictsWithEmaOrClose) {
+      bearishEvidence.push(`Prior LH + LL swing sequence (${swingSequence})`);
+      if (e20 > e50) bullishEvidence.push(`EMA20 (${roundPrice(e20)}) remains above EMA50 (${roundPrice(e50)})`);
+      if (lastIsBullBar) bullishEvidence.push(`Current closed bar printed bullish (${roundPrice(lastCandle.close)})`);
+      currentCandleEvidence.push('Historical LH/LL swings conflict with bullish close/EMA without fresh BOS');
+      unconfirmedConditions.push('Unresolved conflict between historical LH/LL swings and current bullish pressure');
+      explanation = `Historical swings show LH/LL (${swingSequence}), but current close/EMA conflicts without a fresh Bearish BOS — marked MIXED.`;
+    } else {
+      bearishEvidence.push(`Lower High + Lower Low downtrend intact (${swingSequence})`);
+      currentCandleEvidence.push(`Holding below LH ${lastSH ? roundPrice(lastSH.price) : ''}; awaiting fresh Bearish BOS`);
+      unconfirmedConditions.push('No fresh BOS candle break in the last 16 closed bars');
+      explanation = `Lower High + Lower Low downtrend intact (${swingSequence}). Awaiting fresh BOS below ${lastSL ? roundPrice(lastSL.price) : 'swing low'} for expansion confirmation.`;
+    }
   } else {
-    direction = 'NEUTRAL';
+    direction = isMixedSwings ? 'MIXED' : 'NEUTRAL';
     regime = 'CONSOLIDATION';
     confirmed = false;
     bosChochLabel = isMixedSwings ? 'MIXED SWINGS' : 'RANGE / NONE';
+    if (hh || hl) bullishEvidence.push(`Mixed swing leg contains bullish pivot (${lastHighLabel ?? lastLowLabel})`);
+    if (lh || ll) bearishEvidence.push(`Mixed swing leg contains bearish pivot (${lastHighLabel ?? lastLowLabel})`);
     unconfirmedConditions.push('No confirmed closed-candle BOS or CHoCH break');
     if (isMixedSwings) unconfirmedConditions.push(`Conflicting swing sequence (${swingSequence})`);
     if (rangeCompression < 3.0) {
       unconfirmedConditions.push(`Tight 20-bar range compression (${rangeCompression.toFixed(1)}x ATR < 3.0x)`);
     }
-    explanation = `Market is consolidating or displaying mixed swings (${swingSequence}, 20-bar range ${rangeCompression.toFixed(1)}x ATR). Waiting for a decisive closed-candle BOS or CHoCH.`;
+    currentCandleEvidence.push('Current closed candle remains inside consolidation/mixed range without structural break');
+    explanation = `Market is ${isMixedSwings ? 'showing mixed opposing swings' : 'consolidating'} (${swingSequence}, 20-bar range ${rangeCompression.toFixed(1)}x ATR). Waiting for a decisive closed-candle BOS or CHoCH.`;
   }
+
+  const confirmedDirection =
+    confirmed && (direction === 'BULLISH' || direction === 'BEARISH') ? direction : 'NONE';
 
   const evidence: string[] = [];
   if (direction === 'BULLISH') evidence.push(...bullishEvidence);
   else if (direction === 'BEARISH') evidence.push(...bearishEvidence);
+  else if (direction === 'MIXED') evidence.push(...bullishEvidence, ...bearishEvidence);
   else evidence.push(`Consolidation / neutral structure (${swingSequence}, ${rangeCompression.toFixed(1)}x ATR)`);
-
-  if (lastSH) evidence.push(`Swing High: ${roundPrice(lastSH.price)} (${lastHighLabel ?? 'SH'})`);
-  if (lastSL) evidence.push(`Swing Low: ${roundPrice(lastSL.price)} (${lastLowLabel ?? 'SL'})`);
 
   const scoreContribution = confirmed
     ? bosDirection !== 'NEUTRAL' || chochDirection !== 'NEUTRAL'
       ? weight
       : Math.round(weight * 0.75)
-    : direction !== 'NEUTRAL'
+    : direction === 'BULLISH' || direction === 'BEARISH'
       ? Math.round(weight * 0.35)
       : 0;
 
@@ -342,12 +398,16 @@ export function analyzeSmcStructure(
       id: 'smc_structure',
       name: 'SMC Market Structure',
       direction,
+      finalDirection: direction,
       confirmed,
+      confirmedDirection,
       weight,
       scoreContribution,
       evidence,
       bullishEvidence,
       bearishEvidence,
+      historicalEvidence,
+      currentCandleEvidence,
       unconfirmedConditions,
       dataQuality,
       explanation,

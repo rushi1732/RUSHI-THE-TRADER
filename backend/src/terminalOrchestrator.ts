@@ -219,6 +219,16 @@ export class TerminalOrchestrator {
       signalStatus: 'WAITING',
       statusLabel: 'WAITING',
       reasonForSignal: 'Awaiting closed candles across all 7 timeframes before generating a 5M paper analysis.',
+      whyNoTrade: {
+        blocked: true,
+        decision: 'WAITING',
+        headline: 'NO TRADE — WAITING for closed candles across all 7 timeframes',
+        reasons: ['Insufficient closed candle history loaded on initialization'],
+        missingConfirmations: ['SMC Market Structure', 'Order Blocks & FVG', 'RSI(14) DIVERGENCE'],
+        conflicts: [],
+        historicalVsCurrentNote:
+          'Historical swings, unmitigated Order Blocks/FVGs, and past divergence pivots provide background context only — they NEVER trigger a BUY or SELL without current closed-candle confirmation.',
+      },
       strategyConfirmationSummary: '0/3 Strategies Confirmed (WAITING)',
       alternativeConfirmationEvidence: null,
       confluenceScore: 0,

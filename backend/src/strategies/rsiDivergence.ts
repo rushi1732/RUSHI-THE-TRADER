@@ -253,12 +253,16 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
       id: 'rsi_divergence',
       name: 'RSI(14) DIVERGENCE',
       direction: 'NEUTRAL',
+      finalDirection: 'NEUTRAL',
       confirmed: false,
+      confirmedDirection: 'NONE',
       weight,
       scoreContribution: 0,
       evidence: ['No closed candles available for RSI(14) divergence calculation'],
       bullishEvidence: [],
       bearishEvidence: [],
+      historicalEvidence: [],
+      currentCandleEvidence: ['No closed candle available'],
       unconfirmedConditions: ['No closed candle data available'],
       dataQuality: 'MISSING',
       explanation: 'Waiting for closed candle data to compute RSI(14) close values and swing divergences.',
@@ -294,12 +298,16 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
       id: 'rsi_divergence',
       name: 'RSI(14) DIVERGENCE',
       direction: 'NEUTRAL',
+      finalDirection: 'NEUTRAL',
       confirmed: false,
+      confirmedDirection: 'NONE',
       weight,
       scoreContribution: 0,
       evidence: [`Limited history (${candles.length}/25 closed candles) for RSI(14) divergence; RSI=${val.toFixed(1)}`],
       bullishEvidence: [],
       bearishEvidence: [],
+      historicalEvidence: [`Only ${candles.length} closed bars available in history`],
+      currentCandleEvidence: [`Latest RSI(14)=${val.toFixed(1)} (${classifyRsiZone(val)})`],
       unconfirmedConditions: [`Requires at least 25 closed candles (have ${candles.length})`],
       dataQuality: 'LIMITED',
       explanation: `Additional closed candles are required to detect confirmed price and RSI(14) swing divergences.`,
@@ -342,33 +350,59 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
 
   const bullishEvidence: string[] = [];
   const bearishEvidence: string[] = [];
+  const historicalEvidence: string[] = [];
+  const currentCandleEvidence: string[] = [];
   const unconfirmedConditions: string[] = [];
+
+  currentCandleEvidence.push(
+    `Latest closed bar RSI(14)=${currentRsi.toFixed(1)} (${rsiZone}; refs 70/50/30)`
+  );
+  if (lastCandle.close > lastCandle.open) {
+    currentCandleEvidence.push(`Latest bar closed bullish (${roundPrice(lastCandle.open)} -> ${roundPrice(lastCandle.close)})`);
+  } else if (lastCandle.close < lastCandle.open) {
+    currentCandleEvidence.push(`Latest bar closed bearish (${roundPrice(lastCandle.open)} -> ${roundPrice(lastCandle.close)})`);
+  }
 
   if (bull) {
     const pCmp = bull.kind === 'REGULAR' ? 'LL' : 'HL';
     const rCmp = bull.kind === 'REGULAR' ? 'HL' : 'LL';
-    bullishEvidence.push(
-      `${bull.kind === 'REGULAR' ? 'Regular' : 'Hidden'} Bullish Divergence: Price ${pCmp} (${roundPrice(bull.p1.price)} → ${roundPrice(bull.p2.price)}) vs RSI ${rCmp} (${bull.r1.toFixed(1)} → ${bull.r2.toFixed(1)})`
+    historicalEvidence.push(
+      `Historical Bullish Pivots: Price ${pCmp} (${roundPrice(bull.p1.price)} → ${roundPrice(bull.p2.price)}) vs RSI ${rCmp} (${bull.r1.toFixed(1)} → ${bull.r2.toFixed(1)})`
     );
-    if (bull.confirmed) bullishEvidence.push('Closed-candle bullish reversal bounce & RSI hold confirmed');
-    if (bull.invalidated && bull.invalidationReason) bullishEvidence.push(`Invalidated: ${bull.invalidationReason}`);
-  } else if (currentRsi <= RSI_OVERSOLD) {
-    bullishEvidence.push(`RSI(14) in Oversold reference zone (${currentRsi.toFixed(1)} <= 30) — requires swing divergence before signal`);
+    if (bull.invalidated && bull.invalidationReason) {
+      historicalEvidence.push(`Invalidated Bullish Divergence: ${bull.invalidationReason}`);
+    } else {
+      bullishEvidence.push(
+        `${bull.kind === 'REGULAR' ? 'Regular' : 'Hidden'} Bullish Divergence: Price ${pCmp} (${roundPrice(bull.p1.price)} → ${roundPrice(bull.p2.price)}) vs RSI ${rCmp} (${bull.r1.toFixed(1)} → ${bull.r2.toFixed(1)})`
+      );
+      if (bull.confirmed) {
+        bullishEvidence.push('Closed-candle bullish reversal bounce & RSI hold confirmed');
+      }
+    }
   }
 
   if (bear) {
     const pCmp = bear.kind === 'REGULAR' ? 'HH' : 'LH';
     const rCmp = bear.kind === 'REGULAR' ? 'LH' : 'HH';
-    bearishEvidence.push(
-      `${bear.kind === 'REGULAR' ? 'Regular' : 'Hidden'} Bearish Divergence: Price ${pCmp} (${roundPrice(bear.p1.price)} → ${roundPrice(bear.p2.price)}) vs RSI ${rCmp} (${bear.r1.toFixed(1)} → ${bear.r2.toFixed(1)})`
+    historicalEvidence.push(
+      `Historical Bearish Pivots: Price ${pCmp} (${roundPrice(bear.p1.price)} → ${roundPrice(bear.p2.price)}) vs RSI ${rCmp} (${bear.r1.toFixed(1)} → ${bear.r2.toFixed(1)})`
     );
-    if (bear.confirmed) bearishEvidence.push('Closed-candle bearish rejection & RSI hold confirmed');
-    if (bear.invalidated && bear.invalidationReason) bearishEvidence.push(`Invalidated: ${bear.invalidationReason}`);
-  } else if (currentRsi >= RSI_OVERBOUGHT) {
-    bearishEvidence.push(`RSI(14) in Overbought reference zone (${currentRsi.toFixed(1)} >= 70) — requires swing divergence before signal`);
+    if (bear.invalidated && bear.invalidationReason) {
+      historicalEvidence.push(`Invalidated Bearish Divergence: ${bear.invalidationReason}`);
+    } else {
+      bearishEvidence.push(
+        `${bear.kind === 'REGULAR' ? 'Regular' : 'Hidden'} Bearish Divergence: Price ${pCmp} (${roundPrice(bear.p1.price)} → ${roundPrice(bear.p2.price)}) vs RSI ${rCmp} (${bear.r1.toFixed(1)} → ${bear.r2.toFixed(1)})`
+      );
+      if (bear.confirmed) {
+        bearishEvidence.push('Closed-candle bearish rejection & RSI hold confirmed');
+      }
+    }
   }
 
-  // Pick newest non-invalidated divergence (or fall back to reporting the most recent invalidated setup cleanly)
+  // Detect conflicting simultaneous active (non-invalidated) bullish & bearish divergences
+  const activeConflict = Boolean(bull && !bull.invalidated && bear && !bear.invalidated);
+
+  // Pick newest non-invalidated divergence (or fall back to reporting most recent invalidated setup)
   let selected: DetectedDivergence | null = null;
   if (bull && bear) {
     if (!bull.invalidated && bear.invalidated) selected = bull;
@@ -394,7 +428,19 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
   const lastP2Low = priceSwings.lows.slice(-2);
   const lastP2High = priceSwings.highs.slice(-2);
 
-  if (selected && !selected.invalidated) {
+  if (activeConflict && bull && bear) {
+    direction = 'MIXED';
+    confirmed = false;
+    divergenceKind = 'MIXED';
+    divergenceClass = 'CONFLICT';
+    divergenceType = 'NONE';
+    divergenceStatus = 'MIXED DIV CONFLICT';
+    priceSwingStr = `${roundPrice(bull.p2.price)} (L) / ${roundPrice(bear.p2.price)} (H)`;
+    rsiSwingStr = `${bull.r2.toFixed(1)} / ${bear.r2.toFixed(1)}`;
+    unconfirmedConditions.push('Opposing active Bullish and Bearish RSI(14) divergences exist simultaneously');
+    currentCandleEvidence.push('Conflicting divergences remain unresolved on current closed candle');
+    explanation = `Conflicting Bullish and Bearish RSI(14) divergences are active simultaneously (RSI=${currentRsi.toFixed(1)}). Marked MIXED until closed candles resolve one direction.`;
+  } else if (selected && !selected.invalidated) {
     direction = selected.direction;
     confirmed = selected.confirmed;
     divergenceKind = selected.direction;
@@ -426,6 +472,11 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
 
     if (!confirmed) {
       unconfirmedConditions.push(...selected.unconfirmedReasons);
+      currentCandleEvidence.push(`Divergence pending closed-candle bounce/rejection hold`);
+    } else {
+      currentCandleEvidence.push(
+        `Closed candle confirmed ${selected.kind.toLowerCase()} ${selected.direction.toLowerCase()} divergence hold`
+      );
     }
 
     explanation = confirmed
@@ -443,6 +494,7 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
     priceSwingStr = `${roundPrice(selected.p1.price)} → ${roundPrice(selected.p2.price)}`;
     rsiSwingStr = `${selected.r1.toFixed(1)} → ${selected.r2.toFixed(1)}`;
     unconfirmedConditions.push(invalidationReason || 'Recent divergence invalidated on closed candle');
+    currentCandleEvidence.push(invalidationReason || 'Divergence invalidated by closed price/RSI action');
     explanation = `Prior ${selected.kind.toLowerCase()} ${selected.direction.toLowerCase()} RSI(14) divergence was invalidated: ${invalidationReason}. Current RSI(14)=${currentRsi.toFixed(1)} (${rsiZone}).`;
   } else {
     unconfirmedConditions.push('No confirmed Regular or Hidden RSI(14) divergence on closed swing pivots');
@@ -450,18 +502,24 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
       const [h1, h2] = lastP2High;
       priceSwingStr = `${roundPrice(h1.price)} → ${roundPrice(h2.price)} (SH)`;
       rsiSwingStr = `${rsi[h1.index].toFixed(1)} → ${rsi[h2.index].toFixed(1)}`;
+      historicalEvidence.push(`Historical swing highs: ${priceSwingStr} (RSI ${rsiSwingStr})`);
     } else if (lastP2Low.length === 2) {
       const [l1, l2] = lastP2Low;
       priceSwingStr = `${roundPrice(l1.price)} → ${roundPrice(l2.price)} (SL)`;
       rsiSwingStr = `${rsi[l1.index].toFixed(1)} → ${rsi[l2.index].toFixed(1)}`;
+      historicalEvidence.push(`Historical swing lows: ${priceSwingStr} (RSI ${rsiSwingStr})`);
     }
     explanation = `RSI(14)=${currentRsi.toFixed(1)} (${rsiZone}; refs 70/50/30). No active Regular or Hidden divergence; OB/OS levels alone do not generate entry signals.`;
   }
+
+  const confirmedDirection =
+    confirmed && (direction === 'BULLISH' || direction === 'BEARISH') ? direction : 'NONE';
 
   const evidence: string[] = [];
   evidence.push(`RSI(14) Close: ${currentRsi.toFixed(1)} (${rsiZone}) · Refs: 70 OB / 50 Mid / 30 OS`);
   if (direction === 'BULLISH') evidence.push(...bullishEvidence);
   else if (direction === 'BEARISH') evidence.push(...bearishEvidence);
+  else if (direction === 'MIXED') evidence.push(...bullishEvidence, ...bearishEvidence);
   else if (invalidationReason) evidence.push(`Invalidated: ${invalidationReason}`);
   else evidence.push('No confirmed RSI(14) Regular or Hidden swing divergence active');
 
@@ -469,7 +527,7 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
     ? divergenceClass === 'REGULAR'
       ? weight
       : Math.round(weight * 0.85)
-    : direction !== 'NEUTRAL'
+    : direction === 'BULLISH' || direction === 'BEARISH'
       ? Math.round(weight * 0.4)
       : 0;
 
@@ -477,12 +535,16 @@ export function analyzeRsiDivergence(candlesInput: Candle[], timeframe: Timefram
     id: 'rsi_divergence',
     name: 'RSI(14) DIVERGENCE',
     direction,
+    finalDirection: direction,
     confirmed,
+    confirmedDirection,
     weight,
     scoreContribution,
     evidence,
     bullishEvidence,
     bearishEvidence,
+    historicalEvidence,
+    currentCandleEvidence,
     unconfirmedConditions,
     dataQuality,
     explanation,

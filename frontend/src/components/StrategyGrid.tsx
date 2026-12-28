@@ -14,6 +14,7 @@ interface StrategyGridProps {
 function directionClass(dir: string): string {
   if (dir === 'BULLISH') return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
   if (dir === 'BEARISH') return 'border-rose-500/40 bg-rose-500/10 text-rose-300';
+  if (dir === 'MIXED') return 'border-amber-500/45 bg-amber-500/15 text-amber-200';
   return 'border-[#223049] bg-[#080d17] text-slate-400';
 }
 
@@ -171,27 +172,28 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
               className="flex flex-col justify-between space-y-3 border border-[#1c283d] bg-[#090f1a] p-4"
             >
               <div className="space-y-3">
-                {/* Header: Strategy Name + Direction + Confirmation + Data Quality */}
+                {/* Header: Strategy Name + Final Direction + Confirmed Direction + Data Quality */}
                 <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[#172235] pb-2.5">
                   <div>
                     <h3 className="text-sm font-semibold text-white">{strat.name}</h3>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5">
+                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                       <span
                         className={`inline-block border px-2 py-0.5 text-[10px] font-semibold ${directionClass(
-                          strat.direction
+                          strat.finalDirection
                         )}`}
                       >
-                        {strat.direction}
+                        FINAL: {strat.finalDirection}
                       </span>
-                      {strat.confirmed ? (
-                        <span className="inline-flex items-center gap-1 border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                          <Check className="h-3 w-3" /> CONFIRMED
-                        </span>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 border border-[#243451] bg-[#080d17] px-2 py-0.5 text-[10px] font-semibold text-slate-400">
-                          <Minus className="h-3 w-3" /> UNCONFIRMED
-                        </span>
-                      )}
+                      <span
+                        className={`inline-flex items-center gap-1 border px-2 py-0.5 text-[10px] font-semibold ${
+                          strat.confirmed && strat.confirmedDirection !== 'NONE'
+                            ? directionClass(strat.confirmedDirection)
+                            : 'border-[#243451] bg-[#080d17] text-slate-400'
+                        }`}
+                      >
+                        {strat.confirmed ? <Check className="h-3 w-3" /> : <Minus className="h-3 w-3" />}
+                        CONFIRMED: {strat.confirmedDirection}
+                      </span>
                       <span
                         className={`inline-block border px-1.5 py-0.5 text-[10px] font-semibold ${dqClass(
                           strat.dataQuality
@@ -231,7 +233,9 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
                             ? isConf
                               ? 'border-rose-400/70 bg-rose-500/25 text-rose-200 font-bold'
                               : 'border-rose-500/30 bg-rose-500/10 text-rose-300/85'
-                            : 'border-[#1d2a42] bg-[#080d17] text-slate-500';
+                            : voteDir === 'MIXED'
+                              ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                              : 'border-[#1d2a42] bg-[#080d17] text-slate-500';
 
                       return (
                         <div
@@ -246,7 +250,35 @@ export function StrategyGrid({ signal }: StrategyGridProps) {
                   </div>
                 </div>
 
-                {/* Bullish & Bearish Evidence Lists */}
+                {/* Separated Current Candle vs Historical Evidence */}
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <div className="border border-sky-500/25 bg-sky-500/[0.04] p-2">
+                    <span className="block text-[9px] font-semibold tracking-wider text-sky-300 uppercase">
+                      Current Candle Evidence
+                    </span>
+                    <ul className="mt-1 space-y-0.5 text-[10px] leading-snug text-slate-300">
+                      {strat.currentCandleEvidence.length > 0 ? (
+                        strat.currentCandleEvidence.slice(0, 3).map((ev, i) => <li key={i}>• {ev}</li>)
+                      ) : (
+                        <li className="text-slate-500">No closed trigger yet</li>
+                      )}
+                    </ul>
+                  </div>
+                  <div className="border border-[#1c283d] bg-[#080d17] p-2">
+                    <span className="block text-[9px] font-semibold tracking-wider text-slate-400 uppercase">
+                      Historical Evidence (Context Only)
+                    </span>
+                    <ul className="mt-1 space-y-0.5 text-[10px] leading-snug text-slate-400">
+                      {strat.historicalEvidence.length > 0 ? (
+                        strat.historicalEvidence.slice(0, 3).map((ev, i) => <li key={i}>• {ev}</li>)
+                      ) : (
+                        <li className="text-slate-500">None recorded</li>
+                      )}
+                    </ul>
+                  </div>
+                </div>
+
+                {/* Active Bullish & Bearish Evidence Lists */}
                 <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                   <div className="border border-emerald-500/20 bg-emerald-500/[0.04] p-2">
                     <span className="block text-[9px] font-semibold tracking-wider text-emerald-400 uppercase">

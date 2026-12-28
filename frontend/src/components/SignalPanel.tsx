@@ -121,9 +121,9 @@ export function SignalPanel({
         {/* Exact Educational Hypothetical Signal Fields */}
         <div className="divide-y divide-[#182336] border border-[#1c283d] bg-[#080d17] text-xs">
           <div className="flex items-center justify-between px-3 py-2">
-            <span className="text-slate-400">SYMBOL / DIRECTION</span>
+            <span className="text-slate-400">SYMBOL / DECISION</span>
             <span className="font-mono-num font-semibold text-white">
-              {signal.symbol} · {lockedTrade ? lockedTrade.side : signal.direction}
+              {signal.symbol} · {displayStatus}
             </span>
           </div>
           <div className="flex items-center justify-between px-3 py-2">

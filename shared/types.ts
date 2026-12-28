@@ -110,7 +110,8 @@ export interface ProviderStatus {
   pipSpec: InstrumentPipSpec;
 }
 
-export type Direction = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+export type Direction = 'BULLISH' | 'BEARISH' | 'MIXED' | 'NEUTRAL';
+export type ConfirmedDirection = 'BULLISH' | 'BEARISH' | 'NONE';
 
 /** Strictly the 3 institutional strategies retained in RUSHI THE TRADER */
 export type StrategyId = 'smc_structure' | 'ob_fvg' | 'rsi_divergence';
@@ -173,12 +174,16 @@ export interface StrategyOutput {
   id: StrategyId;
   name: string;
   direction: Direction;
+  finalDirection: Direction;
   confirmed: boolean;
+  confirmedDirection: ConfirmedDirection;
   weight: number;
   scoreContribution: number;
   evidence: string[];
   bullishEvidence: string[];
   bearishEvidence: string[];
+  historicalEvidence: string[];
+  currentCandleEvidence: string[];
   unconfirmedConditions: string[];
   dataQuality: DataQualityStatus;
   explanation: string;
@@ -242,12 +247,23 @@ export interface TimeframeMatrixCell {
   strategiesSummary: Partial<Record<StrategyId, { direction: Direction; confirmed: boolean }>>;
 }
 
+export interface WhyNoTradeReport {
+  blocked: boolean;
+  decision: SignalStatus;
+  headline: string;
+  reasons: string[];
+  missingConfirmations: string[];
+  conflicts: string[];
+  historicalVsCurrentNote: string;
+}
+
 export interface ConfluenceSignal {
   symbol: AssetSymbol;
   action: SignalAction;
   signalStatus: SignalStatus;
   statusLabel: string;
   reasonForSignal: string;
+  whyNoTrade: WhyNoTradeReport;
   strategyConfirmationSummary: string;
   alternativeConfirmationEvidence: string | null;
   confluenceScore: number; // 0-100 alignment intensity, strictly NOT win probability

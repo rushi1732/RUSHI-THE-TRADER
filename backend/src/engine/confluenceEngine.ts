@@ -187,12 +187,16 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
 
   let confirmedBullStrats = 0;
   let confirmedBearStrats = 0;
+  let dirBullStrats = 0;
+  let dirBearStrats = 0;
   for (const s of allStrategies) {
     const mult = s.confirmed ? 1.0 : 0.4;
-    if (s.direction === 'BULLISH') {
+    if (s.finalDirection === 'BULLISH') {
+      dirBullStrats += 1;
       bullWeight += s.weight * mult;
       if (s.confirmed) confirmedBullStrats += 1;
-    } else if (s.direction === 'BEARISH') {
+    } else if (s.finalDirection === 'BEARISH') {
+      dirBearStrats += 1;
       bearWeight += s.weight * mult;
       if (s.confirmed) confirmedBearStrats += 1;
     }
@@ -205,17 +209,19 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     candidateDirection = 'BEARISH';
   }
 
-  const strategyConflict = confirmedBullStrats >= 1 && confirmedBearStrats >= 1;
+  const strategyConflict =
+    (confirmedBullStrats >= 1 && confirmedBearStrats >= 1) ||
+    (dirBullStrats >= 1 && dirBearStrats >= 1);
 
   // Transparent 0-100 alignment score (strictly NOT win probability)
   let rawScore = 0;
   let alignedConfirmedCount = 0;
-  if (candidateDirection !== 'NEUTRAL') {
+  if (candidateDirection === 'BULLISH' || candidateDirection === 'BEARISH') {
     for (const s of allStrategies) {
-      if (s.direction === candidateDirection) {
+      if (s.finalDirection === candidateDirection) {
         rawScore += s.scoreContribution;
         if (s.confirmed) alignedConfirmedCount += 1;
-      } else if (s.direction !== 'NEUTRAL' && s.confirmed) {
+      } else if (s.finalDirection !== 'NEUTRAL' && s.finalDirection !== 'MIXED' && s.confirmed) {
         rawScore -= Math.round(s.weight * 0.45);
       }
     }

@@ -20,7 +20,9 @@ export function ConfluencePanel({ signal }: ConfluencePanelProps) {
       ? 'text-emerald-400 border-emerald-500/35 bg-emerald-500/10'
       : dir === 'BEARISH'
         ? 'text-rose-400 border-rose-500/35 bg-rose-500/10'
-        : 'text-slate-400 border-[#1c283d] bg-[#080d17]';
+        : dir === 'MIXED'
+          ? 'text-amber-300 border-amber-500/40 bg-amber-500/10'
+          : 'text-slate-400 border-[#1c283d] bg-[#080d17]';
 
   return (
     <section aria-label="Confluence Engine" className="border border-[#1c283d] bg-[#0b111d]">
@@ -31,9 +33,24 @@ export function ConfluencePanel({ signal }: ConfluencePanelProps) {
             Three-Strategy Confirmation ({signal.symbol})
           </h2>
         </div>
-        <span className="font-mono-num text-sm font-bold text-white">
-          {signal.confluenceScore} / 100
-        </span>
+        <div className="flex items-center gap-2">
+          <span
+            className={`border px-2 py-0.5 text-[10px] font-bold uppercase ${
+              signal.signalStatus === 'BUY'
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
+                : signal.signalStatus === 'SELL'
+                  ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                  : signal.signalStatus === 'CONFLICT'
+                    ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                    : 'border-[#d4a84f]/40 bg-[#d4a84f]/10 text-[#f0cf88]'
+            }`}
+          >
+            {signal.signalStatus}
+          </span>
+          <span className="font-mono-num text-sm font-bold text-white">
+            {signal.confluenceScore} / 100
+          </span>
+        </div>
       </div>
 
       <div className="space-y-3 p-4">

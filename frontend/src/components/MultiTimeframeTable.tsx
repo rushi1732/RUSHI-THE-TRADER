@@ -27,6 +27,7 @@ function dqBadgeClass(dq: DataQualityStatus): string {
 function dirBadgeClass(dir: string): string {
   if (dir === 'BULLISH') return 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300';
   if (dir === 'BEARISH') return 'border-rose-500/40 bg-rose-500/10 text-rose-300';
+  if (dir === 'MIXED') return 'border-amber-500/45 bg-amber-500/15 text-amber-200';
   return 'border-[#223049] bg-[#080d17] text-slate-400';
 }
 

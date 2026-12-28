@@ -211,6 +211,17 @@ function analyzeTimeframeCell(
     direction = 'BULLISH';
   } else if (bearScore >= 2.6 && bearScore > bullScore + 1.0) {
     direction = 'BEARISH';
+  } else if (
+    bullScore >= 2.0 &&
+    bearScore >= 2.0 &&
+    Math.abs(bullScore - bearScore) <= 1.2
+  ) {
+    direction = 'MIXED';
+  } else if (
+    (smc.output.direction === 'MIXED' || ob.direction === 'MIXED' || rsiDiv.direction === 'MIXED') &&
+    emaContext === 'NEUTRAL'
+  ) {
+    direction = 'MIXED';
   } else if (emaContext !== 'NEUTRAL' && smc.output.direction === emaContext) {
     direction = emaContext;
   }

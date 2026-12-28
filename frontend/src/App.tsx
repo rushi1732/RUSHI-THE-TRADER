@@ -25,6 +25,7 @@ import { SignalPanel } from './components/SignalPanel';
 import { StrategyGrid } from './components/StrategyGrid';
 import { SystemLogsPanel } from './components/SystemLogsPanel';
 import { TradeHistoryTable } from './components/TradeHistoryTable';
+import { WhyNoTradePanel } from './components/WhyNoTradePanel';
 import { alertAudio } from './services/alertAudio';
 import {
   fetchBootstrap,
@@ -471,6 +472,9 @@ export function App() {
             />
           </div>
         </div>
+
+        {/* Dedicated WHY NO TRADE? Consolidated Decision Diagnostics */}
+        <WhyNoTradePanel signal={activeSnap.signal} activeTrade={activeSnap.activeTrade} />
 
         {/* 4. Three Institutional Strategy Matrix & Multi-Timeframe Analysis Table */}
         <StrategyGrid signal={activeSnap.signal} />

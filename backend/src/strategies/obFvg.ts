@@ -37,12 +37,16 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
       id: 'ob_fvg',
       name: 'Order Blocks & FVG',
       direction: 'NEUTRAL',
+      finalDirection: 'NEUTRAL',
       confirmed: false,
+      confirmedDirection: 'NONE',
       weight,
       scoreContribution: 0,
       evidence: ['No closed candles available for Order Block / FVG detection'],
       bullishEvidence: [],
       bearishEvidence: [],
+      historicalEvidence: [],
+      currentCandleEvidence: ['No closed candle available'],
       unconfirmedConditions: ['No closed candle data available'],
       dataQuality: 'MISSING',
       explanation: 'Waiting for closed candle history before scanning Order Blocks and Fair Value Gaps.',
@@ -70,12 +74,16 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
       id: 'ob_fvg',
       name: 'Order Blocks & FVG',
       direction: 'NEUTRAL',
+      finalDirection: 'NEUTRAL',
       confirmed: false,
+      confirmedDirection: 'NONE',
       weight,
       scoreContribution: 0,
       evidence: [`Limited history (${candles.length}/20 closed candles) for OB/FVG detection`],
       bullishEvidence: [],
       bearishEvidence: [],
+      historicalEvidence: [`Only ${candles.length} closed bars available in history`],
+      currentCandleEvidence: [`Latest closed bar close=${roundPrice(lastCandle.close)}`],
       unconfirmedConditions: [`Requires at least 20 closed candles (have ${candles.length})`],
       dataQuality: 'LIMITED',
       explanation: 'Insufficient closed candles to reliably detect displacement-backed Order Blocks and Fair Value Gaps.',
@@ -279,84 +287,128 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
 
   const bullishEvidence: string[] = [];
   const bearishEvidence: string[] = [];
+  const historicalEvidence: string[] = [];
+  const currentCandleEvidence: string[] = [];
   const unconfirmedConditions: string[] = [];
 
   if (latestBullOb) {
-    bullishEvidence.push(
-      `${latestBullOb.fresh ? 'Fresh' : 'Mitigated'} Bullish OB ${latestBullOb.low}–${latestBullOb.high} (${latestBullOb.mitigationPct}% mit.)`
+    historicalEvidence.push(
+      `Historical ${latestBullOb.fresh ? 'Fresh' : 'Mitigated'} Bullish OB ${latestBullOb.low}–${latestBullOb.high} (${latestBullOb.mitigationPct}% mit.)`
     );
   }
   if (latestBullFvg) {
-    bullishEvidence.push(
-      `${latestBullFvg.fresh ? 'Fresh' : 'Partially filled'} Bullish FVG ${latestBullFvg.low}–${latestBullFvg.high} (${latestBullFvg.fillPct}% fill)`
+    historicalEvidence.push(
+      `Historical ${latestBullFvg.fresh ? 'Fresh' : 'Partially filled'} Bullish FVG ${latestBullFvg.low}–${latestBullFvg.high} (${latestBullFvg.fillPct}% fill)`
     );
   }
-  if (bullConfluence) {
-    bullishEvidence.push('Bullish OB + FVG overlap confluence active');
-  }
-  if (zonePosition === 'DISCOUNT') {
-    bullishEvidence.push(`Price ${roundPrice(price)} in Discount (< EQ ${roundPrice(eq)})`);
-  }
-
   if (latestBearOb) {
-    bearishEvidence.push(
-      `${latestBearOb.fresh ? 'Fresh' : 'Mitigated'} Bearish OB ${latestBearOb.low}–${latestBearOb.high} (${latestBearOb.mitigationPct}% mit.)`
+    historicalEvidence.push(
+      `Historical ${latestBearOb.fresh ? 'Fresh' : 'Mitigated'} Bearish OB ${latestBearOb.low}–${latestBearOb.high} (${latestBearOb.mitigationPct}% mit.)`
     );
   }
   if (latestBearFvg) {
-    bearishEvidence.push(
-      `${latestBearFvg.fresh ? 'Fresh' : 'Partially filled'} Bearish FVG ${latestBearFvg.low}–${latestBearFvg.high} (${latestBearFvg.fillPct}% fill)`
+    historicalEvidence.push(
+      `Historical ${latestBearFvg.fresh ? 'Fresh' : 'Partially filled'} Bearish FVG ${latestBearFvg.low}–${latestBearFvg.high} (${latestBearFvg.fillPct}% fill)`
     );
-  }
-  if (bearConfluence) {
-    bearishEvidence.push('Bearish OB + FVG overlap confluence active');
-  }
-  if (zonePosition === 'PREMIUM') {
-    bearishEvidence.push(`Price ${roundPrice(price)} in Premium (> EQ ${roundPrice(eq)})`);
   }
 
   let direction: Direction = 'NEUTRAL';
   let confirmed = false;
   let explanation = '';
 
+  const hasBullZones = bullObs.length + bullFvgs.length > 0;
+  const hasBearZones = bearObs.length + bearFvgs.length > 0;
+  const bullBarClose = lastCandle.close > lastCandle.open;
+  const bearBarClose = lastCandle.close < lastCandle.open;
+
   if (touchingBullZone && !touchingBearZone && zonePosition === 'DISCOUNT' && bullReaction) {
     direction = 'BULLISH';
     confirmed = true;
+    bullishEvidence.push(
+      `Closed bullish reaction inside Discount Bullish ${bullConfluence ? 'OB + FVG overlap' : latestBullOb ? 'Order Block' : 'Fair Value Gap'}`
+    );
+    if (bullConfluence) bullishEvidence.push('Bullish OB + FVG overlap confluence active');
+    currentCandleEvidence.push(
+      `Closed candle (${roundPrice(lastCandle.close)}) rejected Discount Bullish zone upward`
+    );
     explanation = `Closed bullish rejection confirmed inside active Bullish ${
       bullConfluence ? 'OB + FVG confluence' : latestBullOb ? 'Order Block' : 'Fair Value Gap'
     } in Discount (${roundPrice(price)} < EQ ${roundPrice(eq)}).`;
   } else if (touchingBearZone && !touchingBullZone && zonePosition === 'PREMIUM' && bearReaction) {
     direction = 'BEARISH';
     confirmed = true;
+    bearishEvidence.push(
+      `Closed bearish rejection inside Premium Bearish ${bearConfluence ? 'OB + FVG overlap' : latestBearOb ? 'Order Block' : 'Fair Value Gap'}`
+    );
+    if (bearConfluence) bearishEvidence.push('Bearish OB + FVG overlap confluence active');
+    currentCandleEvidence.push(
+      `Closed candle (${roundPrice(lastCandle.close)}) rejected Premium Bearish zone downward`
+    );
     explanation = `Closed bearish rejection confirmed inside active Bearish ${
       bearConfluence ? 'OB + FVG confluence' : latestBearOb ? 'Order Block' : 'Fair Value Gap'
     } in Premium (${roundPrice(price)} > EQ ${roundPrice(eq)}).`;
-  } else if (touchingBullZone && !touchingBearZone) {
-    direction = 'BULLISH';
+  } else if (touchingBullZone && touchingBearZone) {
+    direction = 'MIXED';
     confirmed = false;
+    bullishEvidence.push('Price overlapping active Bullish OB/FVG zone');
+    bearishEvidence.push('Price simultaneously overlapping opposing Bearish OB/FVG zone');
+    currentCandleEvidence.push(
+      `Current close (${roundPrice(lastCandle.close)}) sits inside opposing Bullish and Bearish zones`
+    );
+    unconfirmedConditions.push('Opposing Bullish and Bearish OB/FVG zones overlap at current price');
+    explanation = `Price is inside overlapping Bullish and Bearish OB/FVG zones in ${zonePosition} — direction is MIXED until closed candles resolve cleanly.`;
+  } else if (touchingBullZone && (hasBearZones || !bullReaction || zonePosition !== 'DISCOUNT')) {
+    const hasConflict = hasBearZones || bearBarClose;
+    direction = hasConflict ? 'MIXED' : 'BULLISH';
+    confirmed = false;
+    bullishEvidence.push(`Price testing Bullish OB/FVG (${zonePosition}, EQ ${roundPrice(eq)})`);
+    if (bearBarClose) bearishEvidence.push(`Current closed bar printed bearish (${roundPrice(lastCandle.close)})`);
+    if (hasBearZones && latestBearOb) bearishEvidence.push(`Opposing Bearish OB overhead (${latestBearOb.low}–${latestBearOb.high})`);
+    else if (hasBearZones && latestBearFvg) bearishEvidence.push(`Opposing Bearish FVG overhead (${latestBearFvg.low}–${latestBearFvg.high})`);
     if (zonePosition !== 'DISCOUNT') unconfirmedConditions.push('Price testing Bullish zone outside Discount (<50% EQ)');
     if (!bullReaction) unconfirmedConditions.push('Awaiting closed bullish reaction candle from zone');
-    explanation = `Price is testing a Bullish OB/FVG zone, but confirmation is pending (${unconfirmedConditions.join('; ')}).`;
-  } else if (touchingBearZone && !touchingBullZone) {
-    direction = 'BEARISH';
+    if (hasBearZones) unconfirmedConditions.push('Opposing Bearish OB/FVG supply remains unmitigated nearby');
+    currentCandleEvidence.push(
+      `Latest close (${roundPrice(lastCandle.close)}) is testing Bullish zone without confirmed bullish reaction`
+    );
+    explanation = hasConflict
+      ? `Price is testing a historical Bullish OB/FVG zone, but bearish close/opposing Bearish OB-FVG supply creates MIXED evidence without confirmation.`
+      : `Price is testing a Bullish OB/FVG zone, but confirmation is pending (${unconfirmedConditions.join('; ')}).`;
+  } else if (touchingBearZone && (hasBullZones || !bearReaction || zonePosition !== 'PREMIUM')) {
+    const hasConflict = hasBullZones || bullBarClose;
+    direction = hasConflict ? 'MIXED' : 'BEARISH';
     confirmed = false;
+    bearishEvidence.push(`Price testing Bearish OB/FVG (${zonePosition}, EQ ${roundPrice(eq)})`);
+    if (bullBarClose) bullishEvidence.push(`Current closed bar printed bullish (${roundPrice(lastCandle.close)})`);
+    if (hasBullZones && latestBullOb) bullishEvidence.push(`Opposing Bullish OB below (${latestBullOb.low}–${latestBullOb.high})`);
+    else if (hasBullZones && latestBullFvg) bullishEvidence.push(`Opposing Bullish FVG below (${latestBullFvg.low}–${latestBullFvg.high})`);
     if (zonePosition !== 'PREMIUM') unconfirmedConditions.push('Price testing Bearish zone outside Premium (>50% EQ)');
     if (!bearReaction) unconfirmedConditions.push('Awaiting closed bearish rejection candle from zone');
-    explanation = `Price is testing a Bearish OB/FVG zone, but confirmation is pending (${unconfirmedConditions.join('; ')}).`;
-  } else if (bullObs.length + bullFvgs.length > bearObs.length + bearFvgs.length && zonePosition === 'DISCOUNT') {
-    direction = 'BULLISH';
+    if (hasBullZones) unconfirmedConditions.push('Opposing Bullish OB/FVG demand remains unmitigated nearby');
+    currentCandleEvidence.push(
+      `Latest close (${roundPrice(lastCandle.close)}) is testing Bearish zone without confirmed bearish rejection`
+    );
+    explanation = hasConflict
+      ? `Price is testing a historical Bearish OB/FVG zone, but bullish close/opposing Bullish OB-FVG demand creates MIXED evidence without confirmation.`
+      : `Price is testing a Bearish OB/FVG zone, but confirmation is pending (${unconfirmedConditions.join('; ')}).`;
+  } else if (hasBullZones && hasBearZones) {
+    direction = 'MIXED';
     confirmed = false;
-    unconfirmedConditions.push('Price has not yet tapped/mitigated the nearest Bullish OB/FVG zone');
-    explanation = `Bullish Discount bias with ${bullObs.length} OB and ${bullFvgs.length} FVG zones active; awaiting price pullback and closed reaction.`;
-  } else if (bearObs.length + bearFvgs.length > bullObs.length + bullFvgs.length && zonePosition === 'PREMIUM') {
-    direction = 'BEARISH';
-    confirmed = false;
-    unconfirmedConditions.push('Price has not yet tapped/mitigated the nearest Bearish OB/FVG zone');
-    explanation = `Bearish Premium bias with ${bearObs.length} OB and ${bearFvgs.length} FVG zones active; awaiting price pullback and closed reaction.`;
+    bullishEvidence.push(`${bullObs.length} Bullish OB & ${bullFvgs.length} Bullish FVG active in history`);
+    bearishEvidence.push(`${bearObs.length} Bearish OB & ${bearFvgs.length} Bearish FVG active in history`);
+    currentCandleEvidence.push(`Current close (${roundPrice(price)}) in ${zonePosition} with no active zone reaction`);
+    unconfirmedConditions.push('Historical Bullish and Bearish OB/FVG zones coexist without current candle tap');
+    explanation = `Historical Bullish and Bearish OB/FVG zones both exist (${zonePosition}, EQ ${roundPrice(eq)}). Showing MIXED until price confirms a closed reaction.`;
   } else {
+    direction = 'NEUTRAL';
+    confirmed = false;
+    currentCandleEvidence.push(`Current close (${roundPrice(price)}) in ${zonePosition} — no active OB/FVG tap`);
     unconfirmedConditions.push('No active OB/FVG retest with equilibrium alignment on current closed bar');
     explanation = `Price (${roundPrice(price)}) sits in ${zonePosition} (EQ ${roundPrice(eq)}) with no confirmed OB/FVG candle-close reaction.`;
   }
+
+  const confirmedDirection =
+    confirmed && (direction === 'BULLISH' || direction === 'BEARISH') ? direction : 'NONE';
 
   const primaryOb =
     direction === 'BULLISH'
@@ -395,7 +447,7 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
     ? hasConfluence
       ? weight
       : Math.round(weight * 0.88)
-    : direction !== 'NEUTRAL'
+    : direction === 'BULLISH' || direction === 'BEARISH'
       ? Math.round(weight * 0.45)
       : 0;
 
@@ -403,12 +455,16 @@ export function analyzeObAndFvg(candlesInput: Candle[], timeframe: Timeframe): S
     id: 'ob_fvg',
     name: 'Order Blocks & FVG',
     direction,
+    finalDirection: direction,
     confirmed,
+    confirmedDirection,
     weight,
     scoreContribution,
     evidence,
     bullishEvidence,
     bearishEvidence,
+    historicalEvidence,
+    currentCandleEvidence,
     unconfirmedConditions,
     dataQuality,
     explanation,
