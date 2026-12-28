@@ -12,6 +12,7 @@
 | 6. Fixed SL (150p) & Multi-Target (300/450/600p) Engine | 1/1 | Complete | 2026-12-03 |
 | 7. All-7-Timeframe (1D–1M) 8-Strategy Consensus & SL Reduction | 1/1 | Complete | 2026-12-12 |
 | 8. Three-Strategy Institutional Matrix, 7-TF Table & 5M Paper Engine | 1/1 | Complete | 2026-12-27 |
+| 9. Strategy Replacement: RSI(14) DIVERGENCE | 1/1 | Complete | 2026-12-28 |
 
 ### Phase 6: Fixed SL (150 Pips) & Multi-Target (300/450/600 Pips) Engine
 **Goal**: Enforce fixed 150-pip SL (1R) and 300/450/600-pip TP1/TP2/TP3 (2R/3R/4R) with instrument-specific pip definitions, structural SL compatibility validation, daily loss & drawdown caps, enhanced chart overlays, and TP1/TP2/TP3/SL backtest hit rates.
@@ -42,3 +43,12 @@
   2. Multi-Timeframe Analysis Table independently evaluates all 7 timeframes (`1D`–`1M`) displaying Market Direction, BOS/CHoCH, Order Block Status, FVG Status, Liquidity Sweep Status, Candle Confirmation, Data Quality, and Bias.
   3. Final Paper Signal Terminal strictly evaluates `5M` closed candles, surfaces `WAITING` vs `CONFLICT` vs `BUY`/`SELL`, logs every decision, and prevents incomplete-candle or stale/missing-data signals.
   4. Configurable `150/200/300/500`p (`1.33R/2.00R/3.33R`) research presets distinguish pips, points, and `$` price units separately for `XAUUSD` (`$0.10/pip`, `$0.01/pt`) and `BTCUSD` (`$10.00/pip` default, `$1.00/pt`, configurable) without implying live profit guarantees.
+
+### Phase 9: Strategy Replacement — RSI(14) DIVERGENCE
+**Goal**: Completely remove `Liquidity Sweeps & Turtle Soup` and replace it across engine, backtester, MTF table, API/types, tests, and dashboard UI with non-repainting closed-candle `RSI(14) DIVERGENCE`.
+**Depends on**: Phase 8
+**Requirements**: RSI3-01, RSI3-02, RSI3-03
+**Success Criteria**:
+  1. Zero active references to `liquidity_sweeps`, `Liquidity Sweeps`, `Turtle Soup`, `BSL`/`SSL` pools, or failed-breakout sweeps remain in source code or UI.
+  2. `RSI(14) DIVERGENCE` computes independently across all 7 timeframes on closed candles (Period `14`, Source `Close`), detecting Regular Bullish, Regular Bearish, Hidden Bullish, Hidden Bearish, price & RSI swings, invalidation, and blocking OB/OS-only (`70`/`30`) signals.
+  3. Three Institutional Strategy Matrix renders strictly `SMC Market Structure`, `Order Blocks & FVG`, and `RSI(14) DIVERGENCE`, with Multi-Timeframe Table displaying per-TF `RSI(14) Divergence` and passing full automated tests & live Playwright audit.

@@ -113,12 +113,12 @@ export interface ProviderStatus {
 export type Direction = 'BULLISH' | 'BEARISH' | 'NEUTRAL';
 
 /** Strictly the 3 institutional strategies retained in RUSHI THE TRADER */
-export type StrategyId = 'smc_structure' | 'ob_fvg' | 'liquidity_sweeps';
+export type StrategyId = 'smc_structure' | 'ob_fvg' | 'rsi_divergence';
 
 export const ACTIVE_STRATEGY_IDS: readonly StrategyId[] = [
   'smc_structure',
   'ob_fvg',
-  'liquidity_sweeps',
+  'rsi_divergence',
 ] as const;
 
 export interface OrderBlockZone {
@@ -226,7 +226,8 @@ export interface TimeframeMatrixCell {
   bosChoch: string;
   orderBlockStatus: string;
   fvgStatus: string;
-  liquiditySweepStatus: string;
+  rsiDivergenceStatus: string;
+  rsiValue: number | null;
   candleConfirmation: boolean;
   candleConfirmationLabel: string;
   dataQuality: DataQualityStatus;
@@ -248,7 +249,7 @@ export interface ConfluenceSignal {
   statusLabel: string;
   reasonForSignal: string;
   strategyConfirmationSummary: string;
-  alternativeLiquidityEvidence: string | null;
+  alternativeConfirmationEvidence: string | null;
   confluenceScore: number; // 0-100 alignment intensity, strictly NOT win probability
   scoreDisclaimer: string;
   direction: Direction;

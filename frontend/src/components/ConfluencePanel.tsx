@@ -82,10 +82,10 @@ export function ConfluencePanel({ signal }: ConfluencePanelProps) {
           </div>
         )}
 
-        {/* Documented Alternative Liquidity Evidence */}
-        {signal.alternativeLiquidityEvidence && (
+        {/* Documented Structural Confluence Alternative */}
+        {signal.alternativeConfirmationEvidence && (
           <div className="border border-sky-500/35 bg-sky-500/10 px-2.5 py-2 text-[11px] text-sky-200">
-            {signal.alternativeLiquidityEvidence}
+            {signal.alternativeConfirmationEvidence}
           </div>
         )}
 

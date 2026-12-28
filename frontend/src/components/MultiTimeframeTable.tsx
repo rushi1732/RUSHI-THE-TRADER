@@ -63,7 +63,7 @@ export function MultiTimeframeTable({ signal }: MultiTimeframeTableProps) {
               <th className="px-3 py-2.5 font-semibold">BOS / CHoCH</th>
               <th className="px-3 py-2.5 font-semibold">Order Block Status</th>
               <th className="px-3 py-2.5 font-semibold">FVG Status</th>
-              <th className="px-3 py-2.5 font-semibold">Liquidity Sweep Status</th>
+              <th className="px-3 py-2.5 font-semibold">RSI(14) Divergence</th>
               <th className="px-3 py-2.5 font-semibold">Candle Confirmation</th>
               <th className="px-3 py-2.5 font-semibold">Data Quality</th>
               <th className="px-4 py-2.5 font-semibold text-right">Bias</th>
@@ -115,8 +115,25 @@ export function MultiTimeframeTable({ signal }: MultiTimeframeTableProps) {
                     {cell?.fvgStatus ?? 'NONE'}
                   </td>
 
-                  <td className="font-mono-num px-3 py-2.5 text-[11px] text-slate-300">
-                    {cell?.liquiditySweepStatus ?? 'NONE'}
+                  <td className="font-mono-num px-3 py-2.5 text-[11px]">
+                    <span className="text-slate-400">
+                      {cell?.rsiValue !== null && cell?.rsiValue !== undefined
+                        ? `RSI ${cell.rsiValue.toFixed(1)} · `
+                        : ''}
+                    </span>
+                    <span
+                      className={
+                        cell?.rsiDivergenceStatus?.includes('BULL')
+                          ? 'font-semibold text-emerald-400'
+                          : cell?.rsiDivergenceStatus?.includes('BEAR')
+                            ? 'font-semibold text-rose-400'
+                            : cell?.rsiDivergenceStatus?.includes('INVALIDATED')
+                              ? 'text-amber-300'
+                              : 'text-slate-300'
+                      }
+                    >
+                      {cell?.rsiDivergenceStatus ?? 'NONE'}
+                    </span>
                   </td>
 
                   <td className="px-3 py-2.5">

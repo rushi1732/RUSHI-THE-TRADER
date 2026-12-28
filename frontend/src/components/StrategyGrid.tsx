@@ -90,34 +90,51 @@ function StrategyMetricRows({ strat }: { strat: StrategyOutput }) {
     );
   }
 
+  const rsiVal = strat.metrics.rsi14;
+  const divStatus = String(strat.metrics.divergenceStatus || 'NONE');
+  const divClass = String(strat.metrics.divergenceClass || 'NONE');
+  const divKind = String(strat.metrics.divergenceKind || 'NONE');
+  const isInv = Boolean(strat.metrics.invalidated);
+
   return (
     <div className="grid grid-cols-2 gap-1.5 border border-[#172235] bg-[#080d17] p-2 text-[10px]">
       <div>
-        <span className="block text-slate-500 uppercase">Sweep Status</span>
-        <span className="font-mono-num font-semibold text-slate-200">
-          {String(strat.metrics.sweepStatus || 'NONE')}
+        <span className="block text-slate-500 uppercase">RSI(14) Value</span>
+        <span className="font-mono-num font-semibold text-slate-100">
+          {rsiVal !== null && rsiVal !== undefined ? Number(rsiVal).toFixed(2) : '—'}{' '}
+          <span className="text-[9px] text-slate-400">
+            ({String(strat.metrics.rsiZone || '50')})
+          </span>
         </span>
       </div>
       <div>
-        <span className="block text-slate-500 uppercase">Turtle Soup / Breakout</span>
+        <span className="block text-slate-500 uppercase">Regular / Hidden</span>
         <span
           className={`font-semibold ${
-            strat.metrics.failedBreakout ? 'text-[#e9c273]' : 'text-slate-400'
+            isInv
+              ? 'text-amber-300'
+              : divKind === 'BULLISH'
+                ? 'text-emerald-400'
+                : divKind === 'BEARISH'
+                  ? 'text-rose-400'
+                  : 'text-slate-400'
           }`}
         >
-          {strat.metrics.failedBreakout ? 'FAILED BREAKOUT' : 'NONE'}
+          {divClass !== 'NONE' && divKind !== 'NONE'
+            ? `${divClass} ${divKind}`
+            : divStatus}
         </span>
       </div>
       <div>
-        <span className="block text-slate-500 uppercase">Nearest BSL Pool</span>
-        <span className="font-mono-num text-emerald-300">
-          {strat.metrics.nearestBsl ?? '—'}
+        <span className="block text-slate-500 uppercase">Price Swing Points</span>
+        <span className="font-mono-num text-slate-200">
+          {String(strat.metrics.priceSwings || 'N/A')}
         </span>
       </div>
       <div>
-        <span className="block text-slate-500 uppercase">Nearest SSL Pool</span>
-        <span className="font-mono-num text-rose-300">
-          {strat.metrics.nearestSsl ?? '—'}
+        <span className="block text-slate-500 uppercase">RSI Swing Points</span>
+        <span className="font-mono-num text-[#e9c273]">
+          {String(strat.metrics.rsiSwings || 'N/A')}
         </span>
       </div>
     </div>

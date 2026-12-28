@@ -46,6 +46,7 @@
 | PIP-01, PIP-02, VAL-01, MGMT-01, CHART-02, RISK-01, BT-02 | Phase 6 | Complete |
 | MTF-01, MTF-02, MTF-03, UI-02 | Phase 7 | Complete |
 | STRAT3-01, MTF7-01, PAPER5M-01, PRESET-01, UI3-01 | Phase 8 | Complete |
+| RSI3-01, RSI3-02, RSI3-03 | Phase 9 | Complete |
 
 ### Phase 6: Fixed SL & Multi-Target Engine Requirements
 - [x] **PIP-01**: Hard 150-pip maximum SL ceiling (`<= 150p` / `1R`, never exceeding 150p) with `2R / 3R / 4R` multi-targets (up to `300 / 450 / 600` pips) across signal engine, paper trades, and backtester.
@@ -69,6 +70,11 @@
 - [x] **PRESET-01**: Configurable `150` SL / `200` TP1 / `300` TP2 / `500` TP3 pip research presets (`1.33R / 2.00R / 3.33R`) with explicit pips vs points vs `$` price-unit breakdown separately for `XAUUSD` (`$0.10/pip`, `$0.01/pt`) and `BTCUSD` (`$10.00/pip` default, `$1.00/pt`, configurable).
 - [x] **UI3-01**: Clean 3-card `THREE INSTITUTIONAL STRATEGY MATRIX`, 7-TF `Multi-Timeframe Analysis Table`, `5M Paper Signal Terminal`, updated `Trade History` headers, and 3-strategy `Historical Backtest (Simulated)` table verified cleanly in headless Chromium.
 
+### Phase 9: Strategy Replacement — RSI(14) DIVERGENCE
+- [x] **RSI3-01**: Completely remove `liquiditySweeps.ts`, BSL/SSL/Turtle Soup/failed breakout code, types, backtest entries, confluence gates, and UI labels (`Select-String` zero matches).
+- [x] **RSI3-02**: Implement closed-candle non-repainting `rsiDivergence.ts` (Period `14`, Close) across all 7 timeframes detecting Regular Bullish/Bearish, Hidden Bullish/Bearish, price & RSI swings, invalidation, and `70/50/30` references without OB/OS-only entries.
+- [x] **RSI3-03**: Update `StrategyGrid.tsx` card 3 to `RSI(14) DIVERGENCE` (RSI value, Bull/Bear & Regular/Hidden status, Price & RSI swing points, Confirmation, Timeframe Evidence, Latest Update) and update `MultiTimeframeTable.tsx` & 3-strategy backtester table.
+
 ---
 *Requirements defined: 2026-12-03*
-*Last updated: 2026-12-27 after Phase 8 verification*
+*Last updated: 2026-12-28 after Phase 9 verification*

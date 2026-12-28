@@ -15,8 +15,8 @@ import {
 import { config, getInstrumentPipSpec } from '../config/env.js';
 import { evaluateConfluence } from '../engine/confluenceEngine.js';
 import { aggregateCandles } from '../market-data/candleEngine.js';
-import { analyzeLiquiditySweeps } from '../strategies/liquiditySweeps.js';
 import { analyzeObAndFvg } from '../strategies/obFvg.js';
+import { analyzeRsiDivergence } from '../strategies/rsiDivergence.js';
 import { analyzeSmcStructure } from '../strategies/smcStructure.js';
 
 interface SimPosition {
@@ -126,7 +126,7 @@ export interface BacktestOptions {
  * - Zero look-ahead bias: at bar index `i`, strategies ONLY receive closed candles up to `barCloseTime`
  * - Entry executes on NEXT bar open (`i + 1`) +/- spread & slippage
  * - Conservative SL-first execution inside ambiguous bars
- * - Evaluates strictly the 3 institutional strategies (SMC, OB/FVG, Liquidity Sweeps & Turtle Soup)
+ * - Evaluates strictly the 3 institutional strategies (SMC, OB/FVG, RSI(14) Divergence)
  */
 export function runWalkForwardBacktest(
   symbol: AssetSymbol,
@@ -274,7 +274,7 @@ export function runWalkForwardBacktest(
   const strategySpecs: Array<{ id: StrategyId; name: string }> = [
     { id: 'smc_structure', name: 'SMC Market Structure' },
     { id: 'ob_fvg', name: 'Order Blocks & FVG' },
-    { id: 'liquidity_sweeps', name: 'Liquidity Sweeps & Turtle Soup' },
+    { id: 'rsi_divergence', name: 'RSI(14) DIVERGENCE' },
   ];
 
   const stratTracker = new Map<
@@ -504,8 +504,8 @@ export function runWalkForwardBacktest(
     // Standalone walk-forward for the 3 institutional strategies using configured research preset
     const smc = analyzeSmcStructure(historySlice, timeframe);
     const ob = analyzeObAndFvg(historySlice, timeframe);
-    const swp = analyzeLiquiditySweeps(historySlice, timeframe);
-    const outputs = [smc.output, ob, swp];
+    const rsi = analyzeRsiDivergence(historySlice, timeframe);
+    const outputs = [smc.output, ob, rsi];
 
     for (const out of outputs) {
       const tr = stratTracker.get(out.id)!;

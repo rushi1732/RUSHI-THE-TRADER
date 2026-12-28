@@ -220,7 +220,7 @@ export class TerminalOrchestrator {
       statusLabel: 'WAITING',
       reasonForSignal: 'Awaiting closed candles across all 7 timeframes before generating a 5M paper analysis.',
       strategyConfirmationSummary: '0/3 Strategies Confirmed (WAITING)',
-      alternativeLiquidityEvidence: null,
+      alternativeConfirmationEvidence: null,
       confluenceScore: 0,
       scoreDisclaimer:
         'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',

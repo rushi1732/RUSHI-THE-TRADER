@@ -15,8 +15,8 @@ import {
 } from '../../../shared/types.js';
 import { config } from '../config/env.js';
 import { roundPrice } from '../strategies/indicators.js';
-import { analyzeLiquiditySweeps } from '../strategies/liquiditySweeps.js';
 import { analyzeObAndFvg } from '../strategies/obFvg.js';
+import { analyzeRsiDivergence } from '../strategies/rsiDivergence.js';
 import { analyzeSmcStructure } from '../strategies/smcStructure.js';
 import { analyzeMultiTimeframe } from './mtfAnalyzer.js';
 import { getMarketSessionLabel } from './sessionHelper.js';
@@ -121,7 +121,7 @@ function buildHypotheticalEntryPlan(params: {
  * Strictly evaluates:
  * 1. SMC Market Structure (BOS, CHoCH, HH/HL/LH/LL)
  * 2. Order Blocks & Fair Value Gaps (Fresh/Mitigated, Fill %, Confluence)
- * 3. Liquidity Sweeps & Turtle Soup (BSL/SSL, Failed Breakouts, Rejection)
+ * 3. RSI(14) Divergence (Regular/Hidden Bullish & Bearish, Swing Confirmation & Invalidation)
  *
  * Uses all 7 timeframes (1D/4H/1H context, 30M/15M intermediate, 5M entry, 1M supplementary).
  * Final educational paper trading setup always evaluates on 5M closed candles.
@@ -168,9 +168,9 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
 
   const smc = analyzeSmcStructure(execCandles, primaryTimeframe);
   const obFvg = analyzeObAndFvg(execCandles, primaryTimeframe);
-  const sweeps = analyzeLiquiditySweeps(execCandles, primaryTimeframe);
+  const rsiDiv = analyzeRsiDivergence(execCandles, primaryTimeframe);
 
-  const allStrategies: StrategyOutput[] = [smc.output, obFvg, sweeps];
+  const allStrategies: StrategyOutput[] = [smc.output, obFvg, rsiDiv];
 
   // Determine dominant candidate direction from the 3 core strategies + 7-TF context
   let bullWeight = 0;
@@ -272,7 +272,7 @@ export function evaluateConfluence(params: EvaluateConfluenceParams): Confluence
     smcRegime: smc.regime,
     smcStrategy: smc.output,
     obStrategy: obFvg,
-    sweepStrategy: sweeps,
+    rsiStrategy: rsiDiv,
     mtf,
     providerStatus,
     riskProtection,

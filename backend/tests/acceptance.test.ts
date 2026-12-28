@@ -26,10 +26,38 @@ import { analyzeMultiTimeframe } from '../src/engine/mtfAnalyzer.js';
 import { getMarketSessionLabel } from '../src/engine/sessionHelper.js';
 import { CandleEngine } from '../src/market-data/candleEngine.js';
 import { NotificationService } from '../src/notifications/notificationService.js';
-import { analyzeLiquiditySweeps } from '../src/strategies/liquiditySweeps.js';
 import { analyzeObAndFvg } from '../src/strategies/obFvg.js';
+import { analyzeRsiDivergence } from '../src/strategies/rsiDivergence.js';
 import { analyzeSmcStructure } from '../src/strategies/smcStructure.js';
 import { PaperTradeEngine } from '../src/trading/paperTradeEngine.js';
+
+function closesToCandles(
+  closes: number[],
+  symbol: AssetSymbol,
+  tf: Timeframe,
+  startTimeMs: number,
+  markLastIncomplete = false
+): Candle[] {
+  const step = TIMEFRAME_MS[tf];
+  const wickScale = symbol === 'XAUUSD' ? 1 : 20;
+  return closes.map((c, i) => {
+    const o = i === 0 ? c : closes[i - 1];
+    const dn = (c < o ? 1.5 : 0.4) * wickScale;
+    const up = (c > o ? 1.5 : 0.4) * wickScale;
+    return {
+      symbol,
+      timeframe: tf,
+      time: startTimeMs + i * step,
+      open: o,
+      high: Math.max(o, c) + up,
+      low: Math.min(o, c) - dn,
+      close: c,
+      volume: 100 + (i % 5) * 20,
+      isClosed: markLastIncomplete && i === closes.length - 1 ? false : true,
+      source: 'TestSyntheticFeed',
+    };
+  });
+}
 
 function makeSyntheticCandles(
   symbol: AssetSymbol,
@@ -53,10 +81,8 @@ function makeSyntheticCandles(
       const tailPullback = i >= count - 6 ? -unit * 0.45 : 0;
       delta = wave + tailPullback;
     } else if (mode === 'bull_trend') {
-      // Clear impulsive HH/HL expansion + controlled pullback legs
       delta = cyclePos < 9 ? unit * 1.1 : -unit * 0.75;
     } else if (mode === 'bear_trend') {
-      // Clear impulsive LH/LL decline + controlled dead-cat bounce legs
       delta = cyclePos < 9 ? -unit * 1.1 : unit * 0.75;
     } else {
       delta = Math.sin(i * 0.45) * (symbol === 'XAUUSD' ? 3.5 : 140);
@@ -152,9 +178,9 @@ function makeConfirmedBuySignal(
     action: 'BUY',
     signalStatus: 'BUY',
     statusLabel: 'CONFIRMED BUY (5M PAPER)',
-    reasonForSignal: '5M BUY setup confirmed across SMC, OB/FVG, and Liquidity Sweep.',
-    strategyConfirmationSummary: '3/3 Strategies Confirmed (SMC + OB/FVG + Liquidity Sweep)',
-    alternativeLiquidityEvidence: null,
+    reasonForSignal: '5M BUY setup confirmed across SMC, OB/FVG, and RSI(14) Divergence.',
+    strategyConfirmationSummary: '3/3 Strategies Confirmed (SMC + OB/FVG + RSI(14) Divergence)',
+    alternativeConfirmationEvidence: null,
     confluenceScore: 86,
     scoreDisclaimer:
       'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',
@@ -237,18 +263,20 @@ test('1 & 2. CandleEngine enforces closed-candle boundaries, deduplicates ticks,
   assert.equal(btc.getCandles('1m', 10).length, 0);
 });
 
-test('3. Strictly 3 institutional strategies calculate independently with closed-candle validation & DST session helper', () => {
-  assert.deepEqual([...ACTIVE_STRATEGY_IDS], ['smc_structure', 'ob_fvg', 'liquidity_sweeps']);
+test('3. Strictly 3 institutional strategies (SMC, OB/FVG, RSI(14) Divergence) calculate independently with closed-candle validation', () => {
+  assert.deepEqual([...ACTIVE_STRATEGY_IDS], ['smc_structure', 'ob_fvg', 'rsi_divergence']);
 
   const baseTime = Date.UTC(2026, 10, 1, 0, 0, 0);
   const candles5m = makeSyntheticCandles('XAUUSD', '5m', 120, 3600, baseTime, 'bull_pullback', true);
 
   const s1 = analyzeSmcStructure(candles5m, '5m');
   const s2 = analyzeObAndFvg(candles5m, '5m');
-  const s3 = analyzeLiquiditySweeps(candles5m, '5m');
+  const s3 = analyzeRsiDivergence(candles5m, '5m');
 
   const three = [s1.output, s2, s3];
   assert.equal(three.length, 3);
+  assert.equal(s3.id, 'rsi_divergence');
+  assert.equal(s3.name, 'RSI(14) DIVERGENCE');
   for (const s of three) {
     assert.ok(['BULLISH', 'BEARISH', 'NEUTRAL'].includes(s.direction));
     assert.ok(typeof s.confirmed === 'boolean');
@@ -262,9 +290,86 @@ test('3. Strictly 3 institutional strategies calculate independently with closed
     assert.equal(s.signalTimestamp, candles5m[candles5m.length - 2].time);
   }
 
-  // DST-aware lightweight session tagger
   assert.equal(getMarketSessionLabel(Date.UTC(2026, 0, 15, 11, 30)), 'LONDON_SESSION');
   assert.equal(getMarketSessionLabel(Date.UTC(2026, 6, 15, 11, 30)), 'NY_AM_KILLZONE');
+});
+
+test('3B. RSI(14) Divergence detects all 4 divergence types (Regular/Hidden Bullish & Bearish), detects invalidation, & blocks OB/OS-only signals', () => {
+  const baseTime = Date.UTC(2026, 10, 1, 0, 0, 0);
+
+  // 1. Regular Bullish Divergence (Price LL, RSI HL + closed bounce)
+  const regBullCloses = [
+    ...Array.from({ length: 18 }, (_, i) => 3700 - i * 1.0), // 3700 -> 3683
+    3662, 3638, 3610, 3580, // sharp drop -> deep low p1 (3580) with low RSI
+    3594, 3610, 3624, 3636, 3642, 3644, 3640, // strong relief bounce -> resets RSI upward
+    3630, 3620, 3610, 3600, 3590, 3581, 3574, // gentler drift lower -> lower low p2 (3574 < 3580) with HIGHER RSI!
+    3584, 3594, 3604, // confirms p2 + bullish bounce hold
+  ];
+  const regBullCandles = closesToCandles(regBullCloses, 'XAUUSD', '5m', baseTime);
+  const regBullRes = analyzeRsiDivergence(regBullCandles, '5m');
+  assert.equal(regBullRes.direction, 'BULLISH');
+  assert.equal(regBullRes.metrics.divergenceType, 'REGULAR_BULLISH');
+  assert.equal(regBullRes.metrics.divergenceClass, 'REGULAR');
+  assert.equal(regBullRes.confirmed, true);
+  assert.equal(regBullRes.metrics.invalidated, false);
+
+  // Trailing incomplete breakdown candle must NOT repaint or invalidate historical confirmed divergence!
+  const withUnclosedBreak = [
+    ...regBullCandles,
+    { ...regBullCandles[regBullCandles.length - 1], time: regBullCandles[regBullCandles.length - 1].time + 300_000, close: 3530, low: 3525, isClosed: false },
+  ];
+  const unclosedCheck = analyzeRsiDivergence(withUnclosedBreak, '5m');
+  assert.equal(unclosedCheck.confirmed, true);
+  assert.equal(unclosedCheck.metrics.divergenceType, 'REGULAR_BULLISH');
+
+  // 2. Invalidated Divergence (closed candle closes below p2 low)
+  const invCloses = [...regBullCloses, 3560, 3548];
+  const invRes = analyzeRsiDivergence(closesToCandles(invCloses, 'XAUUSD', '5m', baseTime), '5m');
+  assert.equal(invRes.metrics.invalidated, true);
+  assert.equal(invRes.confirmed, false);
+  assert.equal(invRes.direction, 'NEUTRAL');
+  assert.ok(invRes.metrics.invalidationReason);
+
+  // 3. Regular Bearish Divergence (mirror of Regular Bullish: Price HH, RSI LH)
+  const regBearCloses = regBullCloses.map((p) => 7300 - p);
+  const regBearRes = analyzeRsiDivergence(closesToCandles(regBearCloses, 'XAUUSD', '5m', baseTime), '5m');
+  assert.equal(regBearRes.direction, 'BEARISH');
+  assert.equal(regBearRes.metrics.divergenceType, 'REGULAR_BEARISH');
+  assert.equal(regBearRes.metrics.divergenceClass, 'REGULAR');
+  assert.equal(regBearRes.confirmed, true);
+
+  // 4. Hidden Bullish Divergence (Price HL: 3616.5 -> 3620.5, RSI LL: 54.9 -> 45.9)
+  const hidBullCloses = [
+    3600, 3604, 3601, 3606, 3603, 3608, 3605, 3610, 3607, 3612, 3609, 3614, 3611, 3616, 3613, 3618,
+    3624, 3630, 3636, 3632, 3628, 3624, 3620, 3618, 3628, 3640, 3654, 3668, 3680, 3668, 3654, 3640,
+    3628, 3622, 3630, 3640, 3650,
+  ];
+  const hidBullRes = analyzeRsiDivergence(closesToCandles(hidBullCloses, 'XAUUSD', '5m', baseTime), '5m');
+  assert.equal(hidBullRes.direction, 'BULLISH');
+  assert.equal(hidBullRes.metrics.divergenceType, 'HIDDEN_BULLISH');
+  assert.equal(hidBullRes.metrics.divergenceClass, 'HIDDEN');
+  assert.equal(hidBullRes.confirmed, true);
+
+  // 5. Hidden Bearish Divergence (mirror of Hidden Bullish: Price LH, RSI HH)
+  const hidBearCloses = hidBullCloses.map((p) => 7300 - p);
+  const hidBearRes = analyzeRsiDivergence(closesToCandles(hidBearCloses, 'XAUUSD', '5m', baseTime), '5m');
+  assert.equal(hidBearRes.direction, 'BEARISH');
+  assert.equal(hidBearRes.metrics.divergenceType, 'HIDDEN_BEARISH');
+  assert.equal(hidBearRes.metrics.divergenceClass, 'HIDDEN');
+  assert.equal(hidBearRes.confirmed, true);
+
+  // 6. Overbought (>=70) and Oversold (<=30) alone MUST NEVER generate BUY/SELL or confirmed signal
+  const obCloses = Array.from({ length: 35 }, (_, i) => 3600 + i * 4);
+  const obRes = analyzeRsiDivergence(closesToCandles(obCloses, 'XAUUSD', '5m', baseTime), '5m');
+  assert.ok(Number(obRes.metrics.rsi14) >= 70);
+  assert.equal(obRes.direction, 'NEUTRAL');
+  assert.equal(obRes.confirmed, false);
+
+  const osCloses = Array.from({ length: 35 }, (_, i) => 3750 - i * 4);
+  const osRes = analyzeRsiDivergence(closesToCandles(osCloses, 'XAUUSD', '5m', baseTime), '5m');
+  assert.ok(Number(osRes.metrics.rsi14) <= 30);
+  assert.equal(osRes.direction, 'NEUTRAL');
+  assert.equal(osRes.confirmed, false);
 });
 
 test('4. 7-TF Multi-Timeframe Engine evaluates 1D–1M independently, detects MISSING/STALE data & explicit CONFLICT', () => {
@@ -272,7 +377,6 @@ test('4. 7-TF Multi-Timeframe Engine evaluates 1D–1M independently, detects MI
   const makeTf = (tf: Timeframe, mode: 'bull_trend' | 'bear_trend', start = 49000) =>
     makeSyntheticCandles('BTCUSD', tf, 90, start, baseTime, mode);
 
-  // Scenario A: Conflict (1D & 4H Bearish vs 30M/15M/5M Bullish)
   const conflictByTf: Record<Timeframe, Candle[]> = {
     '1d': makeTf('1d', 'bear_trend', 62000),
     '4h': makeTf('4h', 'bear_trend', 56000),
@@ -288,10 +392,12 @@ test('4. 7-TF Multi-Timeframe Engine evaluates 1D–1M independently, detects MI
     const cell = mtf.tfMatrix[tf];
     assert.ok(cell, `Missing matrix row for ${tf}`);
     assert.equal(Object.keys(cell.strategiesSummary).length, 3);
+    assert.ok(cell.strategiesSummary.rsi_divergence);
     assert.ok(typeof cell.bosChoch === 'string');
     assert.ok(typeof cell.orderBlockStatus === 'string');
     assert.ok(typeof cell.fvgStatus === 'string');
-    assert.ok(typeof cell.liquiditySweepStatus === 'string');
+    assert.ok(typeof cell.rsiDivergenceStatus === 'string');
+    assert.equal(typeof cell.rsiValue, 'number');
     assert.ok(typeof cell.candleConfirmationLabel === 'string');
     assert.ok(['GOOD', 'LIMITED', 'STALE', 'MISSING'].includes(cell.dataQuality));
   }
@@ -312,7 +418,7 @@ test('4. 7-TF Multi-Timeframe Engine evaluates 1D–1M independently, detects MI
   assert.ok(conflictSig.conflictDetails && conflictSig.conflictDetails.length > 0);
   assert.equal(conflictSig.entryPrice, null);
 
-  // Scenario B: Missing 5M data & disconnected provider cannot generate entries
+  // Missing 5M data & stale timestamps blocked cleanly
   const missing5m = { ...conflictByTf, '5m': [] };
   const missingSig = evaluateConfluence({
     symbol: 'BTCUSD',
@@ -325,6 +431,15 @@ test('4. 7-TF Multi-Timeframe Engine evaluates 1D–1M independently, detects MI
   assert.equal(missingSig.timeframeMatrix?.['5m'].dataQuality, 'MISSING');
   assert.equal(missingSig.action, 'WAITING');
   assert.equal(missingSig.entryPrice, null);
+
+  const staleMtf = analyzeMultiTimeframe(
+    'BTCUSD',
+    conflictByTf,
+    '5m',
+    undefined,
+    conflictByTf['5m'][conflictByTf['5m'].length - 1].time + 10 * 3_600_000
+  );
+  assert.equal(staleMtf.tfMatrix['5m'].dataQuality, 'STALE');
 
   const disconnectedSig = evaluateConfluence({
     symbol: 'BTCUSD',
@@ -365,7 +480,6 @@ test('5. Configurable 150/200/300/500p research preset, distinct XAUUSD/BTCUSD p
   });
 
   const barT = 1_796_200_000_000;
-  // Default 150 / 200 / 300 / 500 on XAUUSD ($0.10/pip)
   const xauDefaultSig = makeConfirmedBuySignal('XAUUSD', barT, 3650, 0.1);
   assert.equal(xauDefaultSig.rrTp1, 1.33);
   assert.equal(xauDefaultSig.rrTp2, 2);
@@ -382,7 +496,6 @@ test('5. Configurable 150/200/300/500p research preset, distinct XAUUSD/BTCUSD p
   assert.equal(t1.tp2, 3680);
   assert.equal(t1.tp3, 3700);
 
-  // Runtime configurable research preset update (e.g., 100 / 150 / 250 / 400 pips) on BTCUSD
   const updated = engine.updateRiskConfig({
     slPips: 100,
     tp1Pips: 150,
@@ -426,16 +539,13 @@ test('6. Single-Active-Trade Lock, TP1/TP2 update-only, TP3/SL closure, conserva
   assert.ok(openedXau !== null);
   assert.equal(openedXau.state, 'ACTIVE_TRADE');
 
-  // Cannot open a second XAUUSD trade while active
   const xauSig2 = makeConfirmedBuySignal('XAUUSD', barT1 + 300_000, 3652, 0.1);
   assert.equal(engine.tryOpenTradeFromSignal('XAUUSD', xauSig2, 3652), null);
 
-  // BTCUSD can run independently at the same time
   const btcSig = makeConfirmedBuySignal('BTCUSD', barT1, 58000, 1.0);
   const openedBtc = engine.tryOpenTradeFromSignal('BTCUSD', btcSig, 58000);
   assert.ok(openedBtc !== null);
 
-  // TP1 (+200p = 3670) updates trade without closing
   const afterTp1 = engine.processMarketUpdate('XAUUSD', {
     open: 3655,
     high: 3672,
@@ -448,7 +558,6 @@ test('6. Single-Active-Trade Lock, TP1/TP2 update-only, TP3/SL closure, conserva
   assert.equal(afterTp1.closedAt, null);
   assert.ok(afterTp1.remainingUnits > 0 && afterTp1.remainingUnits < afterTp1.positionUnits);
 
-  // Persist across backend restart
   db.close();
   db = new TerminalDatabase(dbPath, 100_000);
   notifications = new NotificationService(db);
@@ -463,7 +572,6 @@ test('6. Single-Active-Trade Lock, TP1/TP2 update-only, TP3/SL closure, conserva
   assert.equal(recovered.state, 'TP1_HIT');
   assert.equal(engine.tryOpenTradeFromSignal('XAUUSD', xauSig2, 3660), null);
 
-  // TP2 (+300p = 3680) updates trade without closing
   const afterTp2 = engine.processMarketUpdate('XAUUSD', {
     open: 3671,
     high: 3682,
@@ -475,7 +583,6 @@ test('6. Single-Active-Trade Lock, TP1/TP2 update-only, TP3/SL closure, conserva
   assert.equal(afterTp2.state, 'TP2_HIT');
   assert.equal(afterTp2.closedAt, null);
 
-  // TP3 (+500p = 3700) closes trade
   const afterTp3 = engine.processMarketUpdate('XAUUSD', {
     open: 3682,
     high: 3702,
@@ -489,11 +596,9 @@ test('6. Single-Active-Trade Lock, TP1/TP2 update-only, TP3/SL closure, conserva
   assert.equal(afterTp3.remainingUnits, 0);
   assert.equal(engine.getActiveTrade('XAUUSD'), null);
 
-  // New trade allowed only after previous closes
   const xauSig3 = makeConfirmedBuySignal('XAUUSD', barT1 + 1_200_000, 3715, 0.1);
   assert.ok(engine.tryOpenTradeFromSignal('XAUUSD', xauSig3, 3715) !== null);
 
-  // Conservative ambiguous bar: touches BOTH SL (57850) AND TP3 (58500) -> SL triggers first
   const btcClosed = engine.processMarketUpdate('BTCUSD', {
     open: 57980,
     high: 58600,
@@ -505,7 +610,6 @@ test('6. Single-Active-Trade Lock, TP1/TP2 update-only, TP3/SL closure, conserva
   assert.equal(btcClosed.state, 'CLOSED');
   assert.equal(btcClosed.exitReason, 'SL_HIT');
 
-  // Conservative gap open past SL
   const gapClosed = engine.processMarketUpdate('XAUUSD', {
     open: 3692,
     high: 3695,
@@ -517,7 +621,6 @@ test('6. Single-Active-Trade Lock, TP1/TP2 update-only, TP3/SL closure, conserva
   assert.equal(gapClosed.exitReason, 'SL_HIT');
   assert.equal(gapClosed.exitPrice, 3692);
 
-  // Deduped notifications
   const before = delivered.length;
   assert.equal(notifications.notifyTradeEvent(openedXau, 'ENTRY_CONFIRMED', 3650), false);
   assert.equal(delivered.length, before);
@@ -546,7 +649,7 @@ test('7. Risk protection: anti-martingale sizing & daily loss lockout', () => {
 
   const barT = Date.now() - 3_600_000;
   const sig1 = makeConfirmedBuySignal('XAUUSD', barT, 3650, 0.1);
-  sig1.riskAmountUsd = 1000; // Capped to $100
+  sig1.riskAmountUsd = 1000;
   const t1 = engine.tryOpenTradeFromSignal('XAUUSD', sig1, 3650);
   assert.ok(t1);
   assert.ok(t1.riskAmountUsd <= 100.01);
@@ -621,7 +724,7 @@ test('8. Walk-forward 5M backtest is causal (zero look-ahead), uses 150/200/300/
   assert.equal(fullA.strategyBreakdown.length, 3);
   assert.deepEqual(
     fullA.strategyBreakdown.map((s) => s.strategyId),
-    ['smc_structure', 'ob_fvg', 'liquidity_sweeps']
+    ['smc_structure', 'ob_fvg', 'rsi_divergence']
   );
 
   const closedBeforeCutoffA = fullA.sampleTrades.filter((t) => t.exitTime <= cutoffBarTime);

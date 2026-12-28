@@ -12,8 +12,8 @@ import {
 } from '../../../shared/types.js';
 import { isXauMarketBreakGap } from '../market-data/candleEngine.js';
 import { computeAtrSeries, computeEmaSeries } from '../strategies/indicators.js';
-import { analyzeLiquiditySweeps } from '../strategies/liquiditySweeps.js';
 import { analyzeObAndFvg } from '../strategies/obFvg.js';
+import { analyzeRsiDivergence } from '../strategies/rsiDivergence.js';
 import { analyzeSmcStructure } from '../strategies/smcStructure.js';
 
 export interface MtfSummary {
@@ -150,7 +150,8 @@ function analyzeTimeframeCell(
       bosChoch: 'NONE',
       orderBlockStatus: 'NONE',
       fvgStatus: 'NONE',
-      liquiditySweepStatus: 'NONE',
+      rsiDivergenceStatus: 'NONE',
+      rsiValue: null,
       candleConfirmation: false,
       candleConfirmationLabel:
         candles.length === 0 ? 'NO DATA' : hasTrailingIncomplete ? 'INCOMPLETE' : 'INSUFFICIENT',
@@ -166,7 +167,7 @@ function analyzeTimeframeCell(
       strategiesSummary: {
         smc_structure: { direction: 'NEUTRAL', confirmed: false },
         ob_fvg: { direction: 'NEUTRAL', confirmed: false },
-        liquidity_sweeps: { direction: 'NEUTRAL', confirmed: false },
+        rsi_divergence: { direction: 'NEUTRAL', confirmed: false },
       },
     };
   }
@@ -174,13 +175,13 @@ function analyzeTimeframeCell(
   // Evaluate ONLY the 3 retained institutional strategy modules
   const smc = analyzeSmcStructure(candles, tf);
   const ob = analyzeObAndFvg(candles, tf);
-  const sweep = analyzeLiquiditySweeps(candles, tf);
+  const rsiDiv = analyzeRsiDivergence(candles, tf);
   const emaContext = computeEmaTrendDirection(candles);
 
   const pillars: Array<{ id: StrategyId; direction: Direction; confirmed: boolean; weight: number }> = [
     { id: 'smc_structure', direction: smc.output.direction, confirmed: smc.output.confirmed, weight: 3.6 },
     { id: 'ob_fvg', direction: ob.direction, confirmed: ob.confirmed, weight: 3.0 },
-    { id: 'liquidity_sweeps', direction: sweep.direction, confirmed: sweep.confirmed, weight: 2.8 },
+    { id: 'rsi_divergence', direction: rsiDiv.direction, confirmed: rsiDiv.confirmed, weight: 2.8 },
   ];
 
   let bullScore = emaContext === 'BULLISH' ? 1.8 : 0;
@@ -216,7 +217,7 @@ function analyzeTimeframeCell(
 
   const netSigned = Math.round(((bullScore - bearScore) / maxWeight) * 100);
   const candleConfirmed =
-    lastClosed !== null && lastClosed.isClosed && (smc.output.confirmed || ob.confirmed || sweep.confirmed);
+    lastClosed !== null && lastClosed.isClosed && (smc.output.confirmed || ob.confirmed || rsiDiv.confirmed);
   const candleConfirmationLabel = candleConfirmed
     ? 'CONFIRMED'
     : hasTrailingIncomplete
@@ -231,7 +232,8 @@ function analyzeTimeframeCell(
     bosChoch: smc.bosChochLabel,
     orderBlockStatus: String(ob.metrics.obStatus || 'NONE'),
     fvgStatus: String(ob.metrics.fvgStatus || 'NONE'),
-    liquiditySweepStatus: String(sweep.metrics.sweepStatus || 'NONE'),
+    rsiDivergenceStatus: String(rsiDiv.metrics.divergenceStatus || 'NONE'),
+    rsiValue: typeof rsiDiv.metrics.rsi14 === 'number' ? rsiDiv.metrics.rsi14 : null,
     candleConfirmation: candleConfirmed,
     candleConfirmationLabel,
     dataQuality,

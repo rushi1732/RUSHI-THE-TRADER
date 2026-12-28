@@ -27,7 +27,7 @@ export interface SignalValidationInput {
   smcRegime: MarketStructureRegime;
   smcStrategy: StrategyOutput;
   obStrategy: StrategyOutput;
-  sweepStrategy: StrategyOutput;
+  rsiStrategy: StrategyOutput;
   mtf: MtfSummary;
   providerStatus: ProviderStatus;
   riskProtection?: RiskProtectionState;
@@ -50,7 +50,7 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     smcRegime,
     smcStrategy,
     obStrategy,
-    sweepStrategy,
+    rsiStrategy,
     mtf,
     providerStatus,
     riskProtection,
@@ -80,11 +80,13 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     obStrategy.direction === candidateDirection &&
     obStrategy.confirmed;
 
-  // Condition 3: Confirmed Liquidity Sweep OR clearly documented alternative evidence
-  const sweepConfirmed =
+  // Condition 3: Confirmed RSI(14) Divergence (Regular/Hidden, uninvalidated, closed candle)
+  // OR documented 30M/15M/1M + OB/FVG overlap + BOS/CHoCH structural confirmation (never OB/OS alone)
+  const rsiDivConfirmed =
     candidateDirection !== 'NEUTRAL' &&
-    sweepStrategy.direction === candidateDirection &&
-    sweepStrategy.confirmed;
+    rsiStrategy.direction === candidateDirection &&
+    rsiStrategy.confirmed &&
+    !Boolean(rsiStrategy.metrics.invalidated);
 
   const hasObFvgConfluence = Boolean(
     candidateDirection === 'BULLISH'
@@ -96,8 +98,14 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const bosOrChoch =
     smcStrategy.metrics.bosDirection === candidateDirection ||
     smcStrategy.metrics.chochDirection === candidateDirection;
+  const rsiOpposing =
+    candidateDirection !== 'NEUTRAL' &&
+    rsiStrategy.direction !== 'NEUTRAL' &&
+    rsiStrategy.direction !== candidateDirection;
   const alternativeEvidenceAvailable =
-    !sweepConfirmed &&
+    !rsiDivConfirmed &&
+    !rsiOpposing &&
+    !Boolean(rsiStrategy.metrics.invalidated) &&
     smcOk &&
     obFvgOk &&
     hasObFvgConfluence &&
@@ -105,16 +113,16 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     mtf.mtfSetup === candidateDirection &&
     mtf.supplementary1m === candidateDirection;
 
-  const alternativeLiquidityEvidence = alternativeEvidenceAvailable
-    ? `Alternative evidence documented: Confirmed ${smcStrategy.metrics.bosChochLabel} + ${candidateDirection} OB/FVG overlap confluence + aligned 30M/15M & 1M supplementary confirmation (no Turtle Soup sweep required).`
+  const alternativeConfirmationEvidence = alternativeEvidenceAvailable
+    ? `Alternative structural confluence: Confirmed ${smcStrategy.metrics.bosChochLabel} + ${candidateDirection} OB/FVG overlap + aligned 30M/15M & 1M closed candles (RSI(14)=${String(rsiStrategy.metrics.rsi14 ?? 'N/A')}, non-opposing).`
     : null;
 
-  const liquidityOrAltOk = sweepConfirmed || alternativeEvidenceAvailable;
+  const rsiOrAltOk = rsiDivConfirmed || alternativeEvidenceAvailable;
 
   // Condition 4: Closed-candle validation (never incomplete candles)
   const closedCandleOk =
     mtf.latestBarIsClosed &&
-    Boolean(smcStrategy.metrics.closedCandleConfirmed || obStrategy.metrics.closedCandleConfirmed || sweepStrategy.metrics.closedCandleConfirmed) &&
+    Boolean(smcStrategy.metrics.closedCandleConfirmed || obStrategy.metrics.closedCandleConfirmed || rsiStrategy.metrics.closedCandleConfirmed) &&
     mtf.ltfTrigger === candidateDirection;
 
   // Condition 5: No critical data-quality errors
@@ -156,13 +164,13 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
         : obStrategy.unconfirmedConditions[0] || 'Awaiting confirmed OB/FVG closed-candle reaction',
     },
     {
-      name: '3. Liquidity Sweep / Alternative Evidence',
-      passed: liquidityOrAltOk,
-      detail: sweepConfirmed
-        ? `${String(sweepStrategy.metrics.sweepStatus)} (Turtle Soup / Failed Breakout)`
-        : alternativeLiquidityEvidence ||
-          sweepStrategy.unconfirmedConditions[0] ||
-          'No confirmed BSL/SSL sweep or OB+FVG+BOS+1M alternative evidence',
+      name: '3. RSI(14) Divergence Confirmation',
+      passed: rsiOrAltOk,
+      detail: rsiDivConfirmed
+        ? `${String(rsiStrategy.metrics.divergenceStatus)} (RSI ${String(rsiStrategy.metrics.rsi14 ?? 'N/A')} · ${String(rsiStrategy.metrics.rsiSwings ?? '')})`
+        : alternativeConfirmationEvidence ||
+          rsiStrategy.unconfirmedConditions[0] ||
+          'No confirmed Regular or Hidden RSI(14) divergence on closed candles',
     },
     {
       name: '4. Closed-Candle Validation (5M Entry)',
@@ -225,8 +233,8 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     reasonForSignal = `${entryPlan.direction} 5M setup confirmed: ${String(
       smcStrategy.metrics.bosChochLabel
     )}, ${String(obStrategy.metrics.obStatus)} / ${String(obStrategy.metrics.fvgStatus)}, and ${
-      sweepConfirmed
-        ? `${String(sweepStrategy.metrics.sweepStatus)} Turtle Soup`
+      rsiDivConfirmed
+        ? `${String(rsiStrategy.metrics.divergenceStatus)} (RSI ${String(rsiStrategy.metrics.rsi14 ?? '')})`
         : 'documented OB/FVG confluence + BOS + 30M/15M/1M alignment'
     } (HTF=${mtf.htfBias}, MTF=${mtf.mtfSetup}). Educational paper simulation only.`;
   } else {
@@ -241,10 +249,10 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
   const confirmedCount = strategies.filter(
     (s) => candidateDirection !== 'NEUTRAL' && s.direction === candidateDirection && s.confirmed
   ).length;
-  const strategyConfirmationSummary = sweepConfirmed
-    ? `${confirmedCount}/3 Strategies Confirmed (SMC + OB/FVG + Liquidity Sweep)`
+  const strategyConfirmationSummary = rsiDivConfirmed
+    ? `${confirmedCount}/3 Strategies Confirmed (SMC + OB/FVG + RSI(14) Divergence)`
     : alternativeEvidenceAvailable
-      ? `2/3 Confirmed + Alternative Evidence (OB/FVG Confluence + BOS + MTF/1M)`
+      ? `2/3 Confirmed + Structural Confluence (SMC + OB/FVG + MTF/1M)`
       : `${confirmedCount}/3 Strategies Confirmed (${signalStatus})`;
 
   const approvedPlan = allPassed && entryPlan ? entryPlan : null;
@@ -256,7 +264,7 @@ export function validateSignalGates(input: SignalValidationInput): ConfluenceSig
     statusLabel,
     reasonForSignal,
     strategyConfirmationSummary,
-    alternativeLiquidityEvidence,
+    alternativeConfirmationEvidence,
     confluenceScore,
     scoreDisclaimer:
       'Educational score (0-100) measures 3-strategy closed-candle alignment intensity only — it does NOT represent win probability or guarantee profit.',
